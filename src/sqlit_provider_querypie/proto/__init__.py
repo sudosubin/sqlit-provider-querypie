@@ -1,0 +1,1 @@
+"""QueryPie wire schema."""

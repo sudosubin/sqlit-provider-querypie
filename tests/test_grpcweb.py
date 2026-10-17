@@ -1,12 +1,16 @@
 import base64
 import struct
 
+import httpx
 import pytest
 
 from sqlit_provider_querypie.grpcweb import (
+    GrpcWebTransport,
     ProtocolError,
     decode_frames,
+    encode_frame,
 )
+from sqlit_provider_querypie.proto import querypie_pb2 as pb
 
 
 def wire_frame(payload, flag=0):
@@ -33,3 +37,72 @@ def test_independently_padded_chunks_and_binary_frame_boundaries():
 def test_rejects_malformed_or_compressed_frames(body, message):
     with pytest.raises(ProtocolError, match=message):
         decode_frames(body)
+
+
+def test_transport_sends_request_and_preserves_cookie_scope_and_rotation():
+    cookies = httpx.Cookies()
+    cookies.set("qp_access_token", "access", domain="qp.invalid", path="/")
+    cookies.set(
+        "qp_refresh_token",
+        "refresh",
+        domain="qp.invalid",
+        path="/engine-grpc/api.user.AccountService/RefreshToken",
+    )
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(
+            200,
+            headers={"set-cookie": "qp_access_token=rotated; Secure; HttpOnly; Path=/"},
+            content=wire_frame(b"grpc-status: 0\r\n", 128),
+        )
+
+    transport = GrpcWebTransport(
+        "https://qp.invalid", cookies, "window", transport=httpx.MockTransport(handler)
+    )
+    transport.call("common.connection.ConnectionService/getUserClusterGroups", pb.ParseRequest())
+    transport.call("api.user.AccountService/RefreshToken", pb.RefreshTokenRequest())
+    assert requests[0].headers["x-querypie-window-id"] == "window"
+    assert requests[0].headers["content-type"] == "application/grpc-web-text"
+    assert requests[0].content == encode_frame(b"")
+    assert "qp_refresh_token" not in requests[0].headers["cookie"]
+    assert "qp_refresh_token=refresh" in requests[1].headers["cookie"]
+    assert "qp_access_token=rotated" in requests[1].headers["cookie"]
+    transport.close()
+    transport.close()
+
+
+@pytest.mark.parametrize(
+    "content,headers,message",
+    [
+        (wire_frame(b""), {}, "completion status"),
+        (wire_frame(b"bad trailer", 128), {}, "Malformed"),
+        (wire_frame(b"grpc-status: 0", 128) + wire_frame(b"late"), {}, "final trailer"),
+    ],
+)
+def test_transport_rejects_incomplete_responses(content, headers, message):
+    transport = GrpcWebTransport(
+        "https://qp.invalid",
+        httpx.Cookies(),
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, headers=headers, content=content)
+        ),
+    )
+    with pytest.raises(ProtocolError, match=message):
+        transport.call("test", pb.RefreshTokenRequest())
+    transport.close()
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "http://qp.invalid",
+        "https://user:secret@qp.invalid",
+        "https://qp.invalid/path",
+        "https://qp.invalid?x=1",
+    ],
+)
+def test_invalid_origins_are_rejected(origin):
+    with pytest.raises(ValueError, match="origin"):
+        GrpcWebTransport(origin, httpx.Cookies())

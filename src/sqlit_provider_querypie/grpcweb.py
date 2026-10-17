@@ -4,11 +4,25 @@ from __future__ import annotations
 
 import base64
 import binascii
+import math
 import struct
+from urllib.parse import unquote, urlsplit
+
+import httpx
+from google.protobuf.message import Message
 
 
 class ProtocolError(RuntimeError):
     """The server returned an incomplete or unsupported wire response."""
+
+
+class GrpcError(RuntimeError):
+    def __init__(self, code: str, message: str, app_code: int = 0, domain: str = ""):
+        super().__init__(message)
+        self.code = str(code)
+        self.app_code = app_code
+        self.message = message
+        self.domain = domain
 
 
 def encode_frame(payload: bytes) -> bytes:
@@ -46,3 +60,99 @@ def decode_frames(body: bytes) -> list[tuple[int, bytes]]:
         frames.append((flag, raw[offset : offset + length]))
         offset += length
     return frames
+
+
+def _grpc_error(code: str, encoded_message: str) -> GrpcError:
+    message = unquote(encoded_message)
+    return GrpcError(code, message or f"QueryPie RPC failed (gRPC status {code})")
+
+
+class GrpcWebTransport:
+    def __init__(
+        self,
+        origin: str,
+        cookies: httpx.Cookies,
+        window_id: str = "",
+        timeout: float = 120,
+        *,
+        transport: httpx.BaseTransport | None = None,
+    ):
+        parts = urlsplit(origin)
+        if (
+            parts.scheme != "https"
+            or not parts.hostname
+            or parts.username is not None
+            or parts.password is not None
+            or parts.path not in ("", "/")
+            or parts.query
+            or parts.fragment
+        ):
+            raise ValueError(
+                "QueryPie origin must be an HTTPS origin without credentials or a path"
+            )
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("QueryPie timeout must be positive and finite")
+        self.origin = origin.rstrip("/")
+        self.window_id = window_id
+        self.timeout = timeout
+        self._http = httpx.Client(cookies=cookies, timeout=timeout, transport=transport)
+        self.last_set_cookies: tuple[str, ...] = ()
+
+    @property
+    def cookies(self) -> httpx.Cookies:
+        return self._http.cookies
+
+    def set_cookies(self, cookies: httpx.Cookies) -> None:
+        self._http.cookies = httpx.Cookies(cookies)
+
+    def close(self) -> None:
+        self._http.close()
+
+    def call(self, method: str, request: Message) -> list[bytes]:
+        headers = {
+            "Content-Type": "application/grpc-web-text",
+            "Accept": "application/grpc-web-text",
+            "X-Grpc-Web": "1",
+            "X-User-Agent": "grpc-web-javascript/0.1",
+        }
+        if self.window_id and method != "api.user.AccountService/RefreshToken":
+            headers["X-QueryPie-Window-Id"] = self.window_id
+        with self._http.stream(
+            "POST",
+            f"{self.origin}/engine-grpc/{method}",
+            content=encode_frame(request.SerializeToString()),
+            headers=headers,
+        ) as response:
+            self.last_set_cookies = tuple(response.headers.get_list("set-cookie"))
+            status = response.headers.get("grpc-status")
+            if status is not None and status != "0":
+                raise _grpc_error(status, response.headers.get("grpc-message", ""))
+            if response.status_code == 401:
+                raise GrpcError("16", "QueryPie authentication expired")
+            response.raise_for_status()
+            body = response.read()
+
+        payloads: list[bytes] = []
+        had_trailer = False
+        for flag, payload in decode_frames(bytes(body)):
+            if had_trailer:
+                raise ProtocolError("gRPC-Web data follows the final trailer")
+            if flag == 0:
+                payloads.append(payload)
+                continue
+            had_trailer = True
+            try:
+                trailer = dict(
+                    (key.strip().lower(), value.strip())
+                    for line in payload.decode("ascii").split("\r\n")
+                    if line
+                    for key, value in [line.split(":", 1)]
+                )
+            except (UnicodeDecodeError, ValueError) as error:
+                raise ProtocolError("Malformed gRPC-Web trailer") from error
+            status = trailer.get("grpc-status", status)
+            if status is not None and status != "0":
+                raise _grpc_error(status, trailer.get("grpc-message", ""))
+        if status is None:
+            raise ProtocolError("gRPC-Web response is missing its completion status")
+        return payloads

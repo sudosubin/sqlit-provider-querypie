@@ -16,13 +16,16 @@ dependencies = [
 
 [project.optional-dependencies]
 host = ["sqlit-tui==1.6.4"]
-test = ["ruff"]
+test = ["build", "hatchling>=1.26", "pip", "pytest>=7", "ruff"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/sqlit_provider_querypie"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src", "pyproject.toml", "LICENSE"]
+include = ["src", "tests", "pyproject.toml", "LICENSE"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 100

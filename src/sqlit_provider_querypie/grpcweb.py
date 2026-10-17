@@ -6,6 +6,7 @@ import base64
 import binascii
 import math
 import struct
+import time
 from urllib.parse import unquote, urlsplit
 
 import httpx
@@ -137,6 +138,7 @@ class GrpcWebTransport:
         }
         if self.window_id and method != "api.user.AccountService/RefreshToken":
             headers["X-QueryPie-Window-Id"] = self.window_id
+        deadline = time.monotonic() + self.timeout
         with self._http.stream(
             "POST",
             f"{self.origin}/engine-grpc/{method}",
@@ -150,7 +152,18 @@ class GrpcWebTransport:
             if response.status_code == 401:
                 raise GrpcError("16", "QueryPie authentication expired")
             response.raise_for_status()
-            body = response.read()
+            body = bytearray()
+            for chunk in response.iter_bytes():
+                # HTTPX's idle timeout alone can be extended forever by execution keepalives.
+                if time.monotonic() >= deadline:
+                    raise httpx.ReadTimeout(
+                        "QueryPie request deadline exceeded", request=response.request
+                    )
+                body.extend(chunk)
+            if time.monotonic() >= deadline:
+                raise httpx.ReadTimeout(
+                    "QueryPie request deadline exceeded", request=response.request
+                )
 
         payloads: list[bytes] = []
         had_trailer = False

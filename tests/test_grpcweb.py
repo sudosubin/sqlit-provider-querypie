@@ -5,6 +5,7 @@ from urllib.parse import quote
 import httpx
 import pytest
 
+from sqlit_provider_querypie import grpcweb
 from sqlit_provider_querypie.grpcweb import (
     GrpcError,
     GrpcWebTransport,
@@ -132,6 +133,43 @@ def test_auth_and_session_error_classification():
     assert GrpcError("2", "NO_USER").is_auth_expired
     assert GrpcError("10", "SessionNotFound").is_session_not_found
     assert not GrpcError("7", "Permission denied").is_auth_expired
+
+
+def test_keepalive_stream_cannot_extend_request_indefinitely(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(grpcweb.time, "monotonic", lambda: now[0])
+    streamed = []
+    closed = []
+
+    class KeepAlive(httpx.SyncByteStream):
+        def __iter__(self):
+            for index in range(5):
+                now[0] += 6
+                streamed.append(index)
+                yield wire_frame(b"")
+
+        def close(self):
+            closed.append(True)
+
+    transport = GrpcWebTransport(
+        "https://qp.invalid",
+        httpx.Cookies(),
+        timeout=10,
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(
+                200,
+                stream=KeepAlive(),
+                headers={"set-cookie": "qp_access_token=rotated; Secure; Path=/"},
+            )
+        ),
+    )
+    with pytest.raises(httpx.ReadTimeout, match="deadline") as captured:
+        transport.call("engine.sql.SQLService/execute", pb.ExecuteRequest())
+    assert captured.value.request.url.path.endswith("/execute")
+    assert streamed == [0, 1]
+    assert closed == [True]
+    assert transport.cookies.get("qp_access_token") == "rotated"
+    transport.close()
 
 
 @pytest.mark.parametrize(

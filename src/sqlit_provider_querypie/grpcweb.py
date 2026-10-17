@@ -9,7 +9,9 @@ import struct
 from urllib.parse import unquote, urlsplit
 
 import httpx
-from google.protobuf.message import Message
+from google.protobuf.message import DecodeError, Message
+
+from .proto import querypie_pb2 as pb
 
 
 class ProtocolError(RuntimeError):
@@ -23,6 +25,17 @@ class GrpcError(RuntimeError):
         self.app_code = app_code
         self.message = message
         self.domain = domain
+
+    @property
+    def is_auth_expired(self) -> bool:
+        message = self.message.lower()
+        return self.code == "16" or any(
+            marker in message for marker in ("access token expired", "invalid token", "no_user")
+        )
+
+    @property
+    def is_session_not_found(self) -> bool:
+        return self.code == "10" and "sessionnotfound" in self.message.lower()
 
 
 def encode_frame(payload: bytes) -> bytes:
@@ -64,7 +77,14 @@ def decode_frames(body: bytes) -> list[tuple[int, bytes]]:
 
 def _grpc_error(code: str, encoded_message: str) -> GrpcError:
     message = unquote(encoded_message)
-    return GrpcError(code, message or f"QueryPie RPC failed (gRPC status {code})")
+    try:
+        raw = base64.b64decode(message, validate=True)
+        detail = pb.CommonError.FromString(raw)
+    except (ValueError, binascii.Error, DecodeError):
+        return GrpcError(code, message or f"QueryPie RPC failed (gRPC status {code})")
+    if not detail.HasField("message"):
+        return GrpcError(code, message or f"QueryPie RPC failed (gRPC status {code})")
+    return GrpcError(code, detail.message.value, detail.code, detail.source.value)
 
 
 class GrpcWebTransport:

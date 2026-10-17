@@ -1,10 +1,12 @@
 import base64
 import struct
+from urllib.parse import quote
 
 import httpx
 import pytest
 
 from sqlit_provider_querypie.grpcweb import (
+    GrpcError,
     GrpcWebTransport,
     ProtocolError,
     decode_frames,
@@ -73,6 +75,37 @@ def test_transport_sends_request_and_preserves_cookie_scope_and_rotation():
     transport.close()
 
 
+@pytest.mark.parametrize("location", ["header", "trailer"])
+def test_structured_grpc_errors_preserve_status_detail_and_domain(location):
+    detail = pb.CommonError(
+        code=10308,
+        message=pb.StringValue(value="privilege has deactivated"),
+        source=pb.StringValue(value="ENGINE"),
+    )
+    encoded = quote(base64.b64encode(detail.SerializeToString()).decode(), safe="")
+    headers = {"grpc-status": "7", "grpc-message": encoded} if location == "header" else {}
+    content = (
+        wire_frame(f"grpc-status: 7\r\ngrpc-message: {encoded}\r\n".encode(), 128)
+        if location == "trailer"
+        else b""
+    )
+    transport = GrpcWebTransport(
+        "https://qp.invalid",
+        httpx.Cookies(),
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, headers=headers, content=content)
+        ),
+    )
+    with pytest.raises(GrpcError) as captured:
+        transport.call("test", pb.RefreshTokenRequest())
+    assert captured.value.code == "7"
+    assert captured.value.app_code == 10308
+    assert captured.value.domain == "ENGINE"
+    assert captured.value.message == "privilege has deactivated"
+    assert not captured.value.is_auth_expired
+    transport.close()
+
+
 @pytest.mark.parametrize(
     "content,headers,message",
     [
@@ -92,6 +125,13 @@ def test_transport_rejects_incomplete_responses(content, headers, message):
     with pytest.raises(ProtocolError, match=message):
         transport.call("test", pb.RefreshTokenRequest())
     transport.close()
+
+
+def test_auth_and_session_error_classification():
+    assert GrpcError("16", "Unauthenticated").is_auth_expired
+    assert GrpcError("2", "NO_USER").is_auth_expired
+    assert GrpcError("10", "SessionNotFound").is_session_not_found
+    assert not GrpcError("7", "Permission denied").is_auth_expired
 
 
 @pytest.mark.parametrize(

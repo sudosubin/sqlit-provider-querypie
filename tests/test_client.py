@@ -1,0 +1,99 @@
+import base64
+import struct
+
+import httpx
+
+from sqlit_provider_querypie.client import QueryPieClient
+from sqlit_provider_querypie.grpcweb import decode_frames
+from sqlit_provider_querypie.proto import querypie_pb2 as pb
+
+
+def rpc_response(*messages, code="0", message="", headers=None):
+    frames = []
+    for message_object in messages:
+        payload = message_object.SerializeToString()
+        frames.append(struct.pack(">BI", 0, len(payload)) + payload)
+    trailer = f"grpc-status: {code}\r\ngrpc-message: {message}\r\n".encode()
+    frames.append(struct.pack(">BI", 128, len(trailer)) + trailer)
+    return httpx.Response(200, headers=headers, content=base64.b64encode(b"".join(frames)))
+
+
+def make_client(responses):
+    requests = []
+    responses = iter(responses)
+
+    def handler(request):
+        requests.append(request)
+        result = next(responses)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    client = QueryPieClient(
+        "https://qp.invalid", httpx.Cookies(), "window", transport=httpx.MockTransport(handler)
+    )
+    return client, requests
+
+
+def request_message(request, message_type):
+    return message_type.FromString(decode_frames(request.content)[0][1])
+
+
+def test_open_session_preserves_opaque_credentials_and_database_window():
+    client, requests = make_client(
+        [
+            rpc_response(
+                pb.ClusterGroupsResponse(
+                    roots=[
+                        pb.ClusterGroupNode(
+                            entries=[
+                                pb.EntryWrap(
+                                    item=pb.Item(name="main", uuid="cluster", id=8, db_type=3)
+                                )
+                            ]
+                        )
+                    ]
+                )
+            ),
+            rpc_response(
+                pb.InstancesResponse(
+                    instances=[
+                        pb.InstanceWrap(
+                            instance=pb.Instance(
+                                uuid="instance", id=9, host="database.internal", port=5432
+                            )
+                        )
+                    ]
+                )
+            ),
+            rpc_response(
+                pb.GetConnectionForDisplayResponse(
+                    role=b"opaque-role",
+                    conn=pb.ConnSection(db_account=b"opaque-account", db_name="default"),
+                )
+            ),
+            rpc_response(pb.OpenResponse(session="session", db="default")),
+            rpc_response(pb.DatabaseChangeResponse()),
+        ]
+    )
+    opened = client.open_session("main", "postgresql")
+    assert (opened.session, opened.db, opened.instance_uuid, opened.db_type) == (
+        "session",
+        "default",
+        "instance",
+        3,
+    )
+    client.change_database(opened.instance_uuid, "other")
+    request = request_message(requests[3], pb.OpenRequest)
+    assert request.connection.role == b"opaque-role"
+    assert request.connection.db_account == b"opaque-account"
+    assert request.connection.host == "database.internal"
+    assert request.connection.port == 5432
+    change = request_message(requests[4], pb.DatabaseChangeRequest)
+    assert (change.session, change.connection_uuid, change.database_name) == (
+        "",
+        "instance",
+        "other",
+    )
+    assert {request.headers["x-querypie-window-id"] for request in requests} == {"window"}
+    client.close()

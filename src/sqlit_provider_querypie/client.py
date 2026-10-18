@@ -149,3 +149,34 @@ class QueryPieClient:
             pb.DatabaseChangeRequest(connection_uuid=instance_uuid, database_name=db),
             pb.DatabaseChangeResponse,
         )
+
+    def get_databases(self, session: str, db: str) -> list[str]:
+        response = self._unary(
+            "engine.dictionary.database.DatabaseDictionaryService/getDatabases",
+            pb.GetDatabasesRequest(session=session, db=db),
+            pb.NameListResponse,
+        )
+        return list(response.names)
+
+    def get_schemas(self, session: str, db: str) -> list[str]:
+        response = self._unary(
+            "engine.dictionary.database.DatabaseDictionaryService/getSchemas",
+            pb.GetSchemasRequest(session=session, db=db),
+            pb.NameListResponse,
+        )
+        return list(response.names)
+
+    def get_tables(self, session: str, db: str, schema: str = "") -> list[str]:
+        response = self._unary(
+            "engine.dictionary.table.TableDictionaryService/getTables",
+            pb.GetTablesRequest(session=session, db=db, schema=schema, flag=1),
+            pb.NameListResponse,
+        )
+        return list(response.names)
+
+    def get_table_script(self, session: str, db: str, table: str) -> str:
+        return self._unary(
+            "engine.dictionary.table.TableDictionaryService/getTableScript",
+            pb.GetTableScriptRequest(session=session, db=db, table=table, flag=1),
+            pb.ScriptResponse,
+        ).script

@@ -2,9 +2,10 @@ import base64
 import struct
 
 import httpx
+import pytest
 
 from sqlit_provider_querypie.client import QueryPieClient
-from sqlit_provider_querypie.grpcweb import decode_frames
+from sqlit_provider_querypie.grpcweb import GrpcError, decode_frames
 from sqlit_provider_querypie.proto import querypie_pb2 as pb
 
 
@@ -96,6 +97,45 @@ def test_open_session_preserves_opaque_credentials_and_database_window():
         "other",
     )
     assert {request.headers["x-querypie-window-id"] for request in requests} == {"window"}
+    client.close()
+
+
+def test_refresh_rotates_tokens_with_correct_cookie_paths():
+    client, requests = make_client(
+        [
+            rpc_response(
+                headers=[
+                    ("set-cookie", "qp_access_token=new; Path=/; Secure; HttpOnly"),
+                    (
+                        "set-cookie",
+                        "qp_refresh_token=rotated; Path=/engine-grpc/api.user.AccountService/RefreshToken; Secure; HttpOnly",
+                    ),
+                ]
+            )
+        ]
+    )
+    cookies = httpx.Cookies()
+    cookies.set(
+        "qp_refresh_token",
+        "old",
+        domain="qp.invalid",
+        path="/engine-grpc/api.user.AccountService/RefreshToken",
+    )
+    client.set_cookies(cookies)
+    result = client.refresh_access_token()
+    assert "qp_refresh_token=old" in requests[0].headers["cookie"]
+    assert {(cookie.name, cookie.value) for cookie in result.jar} == {
+        ("qp_access_token", "new"),
+        ("qp_refresh_token", "rotated"),
+    }
+    client.close()
+
+
+def test_refresh_without_token_does_not_send_request():
+    client, requests = make_client([])
+    with pytest.raises(GrpcError, match="no refresh token"):
+        client.refresh_access_token()
+    assert requests == []
     client.close()
 
 

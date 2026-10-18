@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
+from http.cookies import SimpleCookie
 from typing import TypeVar
 
 import httpx
@@ -73,6 +74,17 @@ class QueryPieClient:
             return response_type.FromString(frames[0] if frames else b"")
         except DecodeError as error:
             raise ProtocolError(f"Malformed QueryPie response for {method}") from error
+
+    def refresh_access_token(self) -> httpx.Cookies:
+        if not any(c.name == "qp_refresh_token" and c.value for c in self.cookies.jar):
+            raise GrpcError("16", "QueryPie authentication expired: no refresh token")
+        self._transport.call("api.user.AccountService/RefreshToken", pb.RefreshTokenRequest())
+        for header in self._transport.last_set_cookies:
+            cookie = SimpleCookie()
+            cookie.load(header)
+            if "qp_access_token" in cookie and cookie["qp_access_token"].value:
+                return self.cookies
+        raise GrpcError("16", "QueryPie authentication expired: refresh returned no access token")
 
     def connections(self) -> list[Connection]:
         response = self._unary(

@@ -37,6 +37,12 @@ class OpenedSession:
     db_type: int
 
 
+@dataclass(frozen=True)
+class TableStructure:
+    headers: list[str]
+    rows: list[list[str]]
+
+
 class QueryPieClient:
     def __init__(
         self,
@@ -180,3 +186,16 @@ class QueryPieClient:
             pb.GetTableScriptRequest(session=session, db=db, table=table, flag=1),
             pb.ScriptResponse,
         ).script
+
+    def get_table_structure(self, session: str, db: str, table: str) -> TableStructure:
+        response = self._unary(
+            "engine.dictionary.table.TableDictionaryService/getTableStructure",
+            pb.GetTableScriptRequest(session=session, db=db, table=table, flag=1),
+            pb.StructureResponse,
+        )
+        if not response.HasField("data_table"):
+            raise ProtocolError("QueryPie table structure returned no table")
+        return TableStructure(
+            list(response.data_table.columns),
+            [list(row.values) for row in response.data_table.rows],
+        )

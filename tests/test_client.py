@@ -97,3 +97,37 @@ def test_open_session_preserves_opaque_credentials_and_database_window():
     )
     assert {request.headers["x-querypie-window-id"] for request in requests} == {"window"}
     client.close()
+
+
+def test_catalog_requests_preserve_database_schema_and_table_names():
+    client, requests = make_client(
+        [
+            rpc_response(pb.NameListResponse(names=["db", "other"])),
+            rpc_response(pb.NameListResponse(names=["public", "audit"])),
+            rpc_response(pb.NameListResponse(names=["items"])),
+            rpc_response(pb.ScriptResponse(script="CREATE TABLE items(id int)")),
+            rpc_response(
+                pb.StructureResponse(
+                    data_table=pb.DictionaryDataTable(
+                        columns=["ColumnName", "DataType"],
+                        rows=[pb.DictionaryDataTableRow(values=["id", "int"])],
+                    )
+                )
+            ),
+        ]
+    )
+    assert client.get_databases("session", "db") == ["db", "other"]
+    assert client.get_schemas("session", "db") == ["public", "audit"]
+    assert client.get_tables("session", "db", "audit") == ["items"]
+    assert client.get_table_script("session", "db", "audit.items").startswith("CREATE TABLE")
+    structure = client.get_table_structure("session", "db", "audit.items")
+    assert structure.headers == ["ColumnName", "DataType"]
+    assert structure.rows == [["id", "int"]]
+    table_request = request_message(requests[2], pb.GetTablesRequest)
+    assert (table_request.session, table_request.db, table_request.schema) == (
+        "session",
+        "db",
+        "audit",
+    )
+    assert request_message(requests[4], pb.GetTableScriptRequest).table == "audit.items"
+    client.close()

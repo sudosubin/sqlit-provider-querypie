@@ -61,6 +61,8 @@ class QueryError(RuntimeError):
         self.cause = cause
         self.handle = handle
         message = f"QueryPie {phase} failed: {cause}"
+        if phase in ("execute", "fetch"):
+            message += ". The SQL may have executed; check its outcome before retrying."
         super().__init__(message)
 
 

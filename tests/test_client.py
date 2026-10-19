@@ -132,6 +132,32 @@ def test_rejects_multiple_or_missing_parsed_statements_before_execute(count):
     client.close()
 
 
+@pytest.mark.parametrize("phase", ["parse", "execute", "fetch"])
+def test_auth_failure_reports_phase_without_replaying_sql(phase):
+    responses = [parsed_response(), execute_response()]
+    position = ["parse", "execute", "fetch"].index(phase)
+    client, requests = make_client(
+        responses[:position] + [rpc_response(code="16", message="expired")]
+    )
+    with pytest.raises(QueryError) as captured:
+        client.query("session", "db", "UPDATE items SET value = 1", 10, 3)
+    assert captured.value.phase == phase
+    assert isinstance(captured.value.cause, GrpcError)
+    assert captured.value.cause.is_auth_expired
+    assert len(requests) == position + 1
+    assert ("check its outcome" in str(captured.value)) is (phase != "parse")
+    client.close()
+
+
+def test_execute_timeout_never_retries():
+    client, requests = make_client([parsed_response(), httpx.ReadTimeout("timed out")])
+    with pytest.raises(QueryError, match="may have executed") as captured:
+        client.query("session", "db", "UPDATE items SET value = 1", 10, 3)
+    assert captured.value.phase == "execute"
+    assert len(requests) == 2
+    client.close()
+
+
 def test_result_shape_error_is_not_silently_ignored():
     client, _ = make_client(
         [parsed_response(), execute_response(), table_response([pb.Column(name="id")], [(1, 2)])]

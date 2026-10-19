@@ -5,8 +5,8 @@ import httpx
 import msgpack
 import pytest
 
-from sqlit_provider_querypie.client import ColumnInfo, QueryPieClient
-from sqlit_provider_querypie.grpcweb import GrpcError, decode_frames
+from sqlit_provider_querypie.client import ColumnInfo, QueryError, QueryPieClient
+from sqlit_provider_querypie.grpcweb import GrpcError, ProtocolError, decode_frames
 from sqlit_provider_querypie.proto import querypie_pb2 as pb
 
 
@@ -119,6 +119,27 @@ def test_empty_result_retains_execute_columns_and_affected_rows(wrapped, affecte
     assert result.columns == [ColumnInfo("id", "System.Int64")]
     assert result.rows == []
     assert result.affected_rows == (-1 if affected is None else affected)
+    client.close()
+
+
+@pytest.mark.parametrize("count", [0, 2])
+def test_rejects_multiple_or_missing_parsed_statements_before_execute(count):
+    client, requests = make_client([parsed_response(count)])
+    with pytest.raises(QueryError, match="exactly one") as captured:
+        client.query("session", "db", "SELECT 1; SELECT 2", 10, 3)
+    assert captured.value.phase == "parse"
+    assert len(requests) == 1
+    client.close()
+
+
+def test_result_shape_error_is_not_silently_ignored():
+    client, _ = make_client(
+        [parsed_response(), execute_response(), table_response([pb.Column(name="id")], [(1, 2)])]
+    )
+    with pytest.raises(QueryError) as captured:
+        client.query("session", "db", "SELECT 1", 10, 3)
+    assert captured.value.phase == "fetch"
+    assert isinstance(captured.value.cause, ProtocolError)
     client.close()
 
 
@@ -252,4 +273,34 @@ def test_catalog_requests_preserve_database_schema_and_table_names():
         "audit",
     )
     assert request_message(requests[4], pb.GetTableScriptRequest).table == "audit.items"
+    client.close()
+
+
+def test_parse_unknown_fields_are_forwarded_to_execute():
+    unknown = b"\xa0\x06\x07"  # Field 100, currently absent from the captured schema.
+    statement = pb.RpcParsedSql.FromString(
+        pb.RpcParsedSql(sql_id="handle0").SerializeToString() + unknown
+    )
+    client, requests = make_client(
+        [
+            rpc_response(pb.ParseResponse(parsed_sql=[statement])),
+            execute_response(affected=1),
+            rpc_response(code="5", message="SqlResultsetNotFound"),
+        ]
+    )
+    assert client.query("session", "db", "UPDATE items SET id=1", 1, 3).affected_rows == 1
+    assert (
+        request_message(requests[1], pb.ExecuteRequest)
+        .parsed_sql.SerializeToString()
+        .endswith(unknown)
+    )
+    client.close()
+
+
+@pytest.mark.parametrize("limit", [0, -1, True, 2**31])
+def test_invalid_row_limit_is_rejected_before_rpc(limit):
+    client, requests = make_client([])
+    with pytest.raises(ValueError, match="row limit"):
+        client.query("session", "db", "SELECT 1", limit, 3)
+    assert requests == []
     client.close()

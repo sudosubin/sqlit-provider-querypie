@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import msgpack
+from google.protobuf.message import DecodeError
 
 from .grpcweb import ProtocolError
 from .proto import querypie_pb2 as pb
@@ -23,6 +24,30 @@ class QueryResult:
     rows: list[tuple[Any, ...]] = field(default_factory=list)
     affected_rows: int = -1
     truncated: bool = False
+
+
+def execution_result(frames: list[bytes], handle: str) -> QueryResult:
+    result = QueryResult()
+    for frame in frames:
+        try:
+            group = pb.ExecutionPayloadGroup.FromString(frame)
+            if not group.payloads:
+                wrapper = pb.KeepAliveExecutionPayloadGroup.FromString(frame)
+                if not wrapper.HasField("data"):
+                    continue
+                group = wrapper.data
+        except DecodeError as error:
+            raise ProtocolError("Malformed QueryPie execution response") from error
+        for payload in group.payloads:
+            if payload.sql_id and payload.sql_id != handle:
+                raise ProtocolError("QueryPie execution returned an unexpected SQL handle")
+            if payload.HasField("executed"):
+                columns = [ColumnInfo(col.name, col.type) for col in payload.executed.columns]
+                if columns:
+                    result.columns = columns
+            if payload.HasField("complete"):
+                result.affected_rows = payload.complete.affected_rows
+    return result
 
 
 def data_table_result(table: pb.DataTable, result: QueryResult, limit: int) -> QueryResult:

@@ -2,9 +2,10 @@ import base64
 import struct
 
 import httpx
+import msgpack
 import pytest
 
-from sqlit_provider_querypie.client import QueryPieClient
+from sqlit_provider_querypie.client import ColumnInfo, QueryPieClient
 from sqlit_provider_querypie.grpcweb import GrpcError, decode_frames
 from sqlit_provider_querypie.proto import querypie_pb2 as pb
 
@@ -17,6 +18,39 @@ def rpc_response(*messages, code="0", message="", headers=None):
     trailer = f"grpc-status: {code}\r\ngrpc-message: {message}\r\n".encode()
     frames.append(struct.pack(">BI", 128, len(trailer)) + trailer)
     return httpx.Response(200, headers=headers, content=base64.b64encode(b"".join(frames)))
+
+
+def parsed_response(statements=1):
+    return rpc_response(
+        pb.ParseResponse(
+            parsed_sql=[
+                pb.RpcParsedSql(sql_id=f"handle{index}", sql=[pb.SqlSentence(sql="SELECT 1")])
+                for index in range(statements)
+            ]
+        )
+    )
+
+
+def execute_response(columns=(), affected=None, wrapped=False):
+    payload = pb.ExecutionPayload(
+        sql_id="handle0", executed=pb.CommandExecutedState(columns=columns)
+    )
+    if affected is not None:
+        payload.complete.CopyFrom(pb.CommandCompleteState(affected_rows=affected))
+    group = pb.ExecutionPayloadGroup(payloads=[payload])
+    return rpc_response(pb.KeepAliveExecutionPayloadGroup(data=group) if wrapped else group)
+
+
+def table_response(columns, rows):
+    block = msgpack.packb(
+        [{"v": [{"n": value is None, "v": value} for value in row]} for row in rows],
+        use_bin_type=True,
+    )
+    return rpc_response(
+        pb.GetDataTableResponse(
+            table=pb.DataTable(handle="handle0", columns=columns, rows=[block], row_count=len(rows))
+        )
+    )
 
 
 def make_client(responses):
@@ -38,6 +72,54 @@ def make_client(responses):
 
 def request_message(request, message_type):
     return message_type.FromString(decode_frames(request.content)[0][1])
+
+
+@pytest.mark.parametrize("row_count,truncated", [(2, False), (3, False), (4, True)])
+def test_query_preserves_values_and_fetches_one_extra_row(row_count, truncated):
+    columns = [
+        pb.Column(name="duplicate", type="System.Int64"),
+        pb.Column(name="duplicate", type="System.Object"),
+    ]
+    all_rows = [(2**60, None), (7, b"binary"), (8, False), (9, "한글")]
+    client, requests = make_client(
+        [
+            parsed_response(),
+            execute_response(columns),
+            table_response(columns, all_rows[:row_count]),
+        ]
+    )
+    result = client.query("session", "db", "SELECT 1", 3, 3)
+    assert result.columns == [
+        ColumnInfo("duplicate", "System.Int64"),
+        ColumnInfo("duplicate", "System.Object"),
+    ]
+    assert result.rows == all_rows[: min(row_count, 3)]
+    assert result.truncated is truncated
+    assert result.affected_rows == -1
+    assert request_message(requests[0], pb.ParseRequest).dialect == 3
+    execute = request_message(requests[1], pb.ExecuteRequest)
+    assert execute.row_limit == 4 and execute.use_limit
+    assert execute.parsed_sql.sql_id == "handle0"
+    assert request_message(requests[2], pb.GetDataTableRequest).row_count == 4
+    client.close()
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.parametrize("affected", [None, 0, 7])
+def test_empty_result_retains_execute_columns_and_affected_rows(wrapped, affected):
+    columns = [pb.Column(name="id", type="System.Int64")]
+    client, _ = make_client(
+        [
+            parsed_response(),
+            execute_response(columns, affected, wrapped),
+            rpc_response(code="5", message="SqlResultsetNotFound"),
+        ]
+    )
+    result = client.query("session", "db", "SELECT 1 WHERE false", 10, 3)
+    assert result.columns == [ColumnInfo("id", "System.Int64")]
+    assert result.rows == []
+    assert result.affected_rows == (-1 if affected is None else affected)
+    client.close()
 
 
 def test_open_session_preserves_opaque_credentials_and_database_window():

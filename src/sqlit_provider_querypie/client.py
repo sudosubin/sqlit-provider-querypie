@@ -12,8 +12,19 @@ from google.protobuf.message import DecodeError, Message
 
 from .grpcweb import GrpcError, GrpcWebTransport, ProtocolError
 from .proto import querypie_pb2 as pb
+from .results import ColumnInfo, QueryResult, data_table_result, execution_result
+
+__all__ = [
+    "ColumnInfo",
+    "Connection",
+    "OpenedSession",
+    "QueryError",
+    "QueryPieClient",
+    "QueryResult",
+]
 
 _ZERO_UUID = "00000000-0000-0000-0000-000000000000"
+_MAX_ROWS = 2**31 - 1
 _Message = TypeVar("_Message", bound=Message)
 
 
@@ -42,6 +53,15 @@ class OpenedSession:
 class TableStructure:
     headers: list[str]
     rows: list[list[str]]
+
+
+class QueryError(RuntimeError):
+    def __init__(self, phase: str, cause: Exception, handle: str = ""):
+        self.phase = phase
+        self.cause = cause
+        self.handle = handle
+        message = f"QueryPie {phase} failed: {cause}"
+        super().__init__(message)
 
 
 class QueryPieClient:
@@ -211,3 +231,65 @@ class QueryPieClient:
             list(response.data_table.columns),
             [list(row.values) for row in response.data_table.rows],
         )
+
+    def query(self, session: str, db: str, sql: str, limit: int, dialect: int) -> QueryResult:
+        if type(limit) is not int or not 1 <= limit <= _MAX_ROWS:
+            raise ValueError("QueryPie row limit must be an integer between 1 and 2147483647")
+        handle = ""
+        phase = "parse"
+        try:
+            parsed = self._unary(
+                "engine.sql.SQLService/parse",
+                pb.ParseRequest(
+                    session=session,
+                    dialect=dialect or 1,
+                    db=db,
+                    sql=sql,
+                    options=pb.ParseOptions(inner=pb.ParseOptions.Inner(a=1)),
+                ),
+                pb.ParseResponse,
+            )
+            if len(parsed.parsed_sql) != 1 or len(parsed.parsed_sql[0].sql) > 1:
+                raise ValueError("QueryPie requires exactly one SQL statement")
+            statement = parsed.parsed_sql[0]
+            handle = statement.sql_id
+            if not handle:
+                raise ProtocolError("QueryPie parse returned no SQL handle")
+            fetch_limit = min(limit + 1, _MAX_ROWS)
+            phase = "execute"
+            frames = self._transport.call(
+                "engine.sql.SQLService/execute",
+                pb.ExecuteRequest(
+                    session=session,
+                    db=db,
+                    sql=sql,
+                    parsed_sql=statement,
+                    use_limit=True,
+                    row_limit=fetch_limit,
+                ),
+            )
+            result = execution_result(frames, handle)
+            phase = "fetch"
+            try:
+                response = self._unary(
+                    "engine.sql.SQLService/getDataTable",
+                    pb.GetDataTableRequest(
+                        session=session, db=db, handle=handle, row_count=fetch_limit
+                    ),
+                    pb.GetDataTableResponse,
+                )
+            except GrpcError as error:
+                if "sqlresultsetnotfound" in error.message.lower():
+                    return result
+                raise
+            if not response.HasField("table"):
+                raise ProtocolError("QueryPie getDataTable returned no table")
+            if response.table.handle and response.table.handle != handle:
+                raise ProtocolError("QueryPie result returned an unexpected SQL handle")
+            result = data_table_result(response.table, result, limit)
+            if limit == _MAX_ROWS and len(result.rows) == limit:
+                # The protocol's int32 cap prevents fetching an extra row at this limit.
+                result.truncated = True
+            return result
+        except Exception as error:
+            raise QueryError(phase, error, handle) from error

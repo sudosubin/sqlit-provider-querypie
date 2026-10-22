@@ -13,6 +13,7 @@ dependencies = [
   "httpx>=0.27,<1",
   "protobuf>=7.36.2,<8",
   "msgpack>=1",
+  "keyring>=24",
 ]
 
 [project.optional-dependencies]

@@ -122,6 +122,124 @@ def test_cocoa_isolation_never_clears_shared_store(monkeypatch):
     assert View.WebKitHost is Host
 
 
+def test_native_window_removes_taskbar_and_minimize_controls():
+    class CocoaWindow:
+        mask = 5
+        zoom_enabled = True
+        content_size = None
+        centered = False
+
+        def styleMask(self):
+            return self.mask
+
+        def setStyleMask_(self, mask):
+            self.mask = mask
+
+        def setContentSize_(self, size):
+            self.content_size = size
+
+        def center(self):
+            self.centered = True
+
+        def standardWindowButton_(self, button):
+            assert button == 2
+            return SimpleNamespace(
+                setEnabled_=lambda enabled: setattr(self, "zoom_enabled", enabled)
+            )
+
+    app = SimpleNamespace(policy=None)
+    app.setActivationPolicy_ = lambda policy: setattr(app, "policy", policy)
+    cocoa = SimpleNamespace(
+        __name__="webview.platforms.cocoa",
+        BrowserView=SimpleNamespace(app=app),
+        AppKit=SimpleNamespace(
+            NSApplicationActivationPolicyAccessory=1,
+            NSMiniaturizableWindowMask=4,
+            NSWindowZoomButton=2,
+            NSMakeSize=lambda width, height: (width, height),
+        ),
+    )
+    mac_window = CocoaWindow()
+    login._configure_native_window(SimpleNamespace(gui=cocoa, native=mac_window))
+    assert app.policy == 1 and mac_window.mask == 1 and not mac_window.zoom_enabled
+    assert mac_window.content_size == (420, 640) and mac_window.centered
+
+    windows = SimpleNamespace(ShowInTaskbar=True, MinimizeBox=True, MaximizeBox=True)
+    login._configure_native_window(
+        SimpleNamespace(
+            gui=SimpleNamespace(__name__="webview.platforms.winforms", Size=lambda *size: size),
+            native=windows,
+        )
+    )
+    assert not windows.ShowInTaskbar and not windows.MinimizeBox and not windows.MaximizeBox
+    assert windows.ClientSize == (420, 640)
+
+    hints = []
+    gtk_window = SimpleNamespace(
+        set_skip_taskbar_hint=lambda enabled: hints.append(("taskbar", enabled)),
+        set_skip_pager_hint=lambda enabled: hints.append(("pager", enabled)),
+    )
+    login._configure_native_window(
+        SimpleNamespace(gui=SimpleNamespace(__name__="webview.platforms.gtk"), native=gtk_window)
+    )
+    assert hints == [("taskbar", True), ("pager", True)]
+
+    flags = []
+    qt = SimpleNamespace(
+        __name__="webview.platforms.qt", QtCore=SimpleNamespace(Qt=SimpleNamespace(Tool=7))
+    )
+    login._configure_native_window(
+        SimpleNamespace(
+            gui=qt, native=SimpleNamespace(setWindowFlag=lambda *args: flags.append(args))
+        )
+    )
+    assert flags == [(7, True)]
+
+
+def test_login_window_uses_querypie_cli_window_options(monkeypatch):
+    class Event:
+        def __init__(self):
+            self.listeners = []
+
+        def __iadd__(self, listener):
+            self.listeners.append(listener)
+            return self
+
+        def set(self):
+            for listener in self.listeners:
+                listener()
+
+    window = SimpleNamespace(
+        gui=SimpleNamespace(__name__="webview.platforms.winforms", Size=lambda *size: size),
+        native=SimpleNamespace(ShowInTaskbar=True, MinimizeBox=True, MaximizeBox=True),
+        events=SimpleNamespace(before_show=Event(), closed=Event()),
+    )
+
+    def create_window(title, url, **options):
+        assert (title, url) == ("QueryPie Login", ORIGIN)
+        assert options == {
+            "width": 420,
+            "height": 640,
+            "resizable": False,
+            "shadow": True,
+            "on_top": True,
+        }
+        return window
+
+    def start(callback, **options):
+        assert options == {"private_mode": True}
+        window.events.before_show.set()
+        assert not window.native.ShowInTaskbar
+        window.events.closed.set()
+
+    monkeypatch.setitem(
+        sys.modules, "webview", SimpleNamespace(create_window=create_window, start=start)
+    )
+    monkeypatch.setattr(login, "_isolate_cocoa_store", lambda: None)
+    with pytest.raises(auth.LoginCancelled):
+        login._run_window(ORIGIN, 1, validate=lambda cookies: cookies)
+
+
 def test_login_retries_transient_validation_without_default_deadline(monkeypatch):
     class Event:
         def __iadd__(self, listener):

@@ -244,6 +244,31 @@ def _isolate_cocoa_store() -> None:
     cocoa.BrowserView.__init__ = initialize
 
 
+def _configure_native_window(window) -> None:
+    """Match querypie-cli's taskbar and minimize settings before first display."""
+    gui = window.gui
+    backend = gui.__name__.rsplit(".", 1)[-1]
+    native = window.native
+    if backend == "cocoa":
+        # Tauri's skip_taskbar is unsupported on macOS; its accessory policy hides Dock.
+        gui.BrowserView.app.setActivationPolicy_(gui.AppKit.NSApplicationActivationPolicyAccessory)
+        native.setStyleMask_(native.styleMask() & ~gui.AppKit.NSMiniaturizableWindowMask)
+        native.standardWindowButton_(gui.AppKit.NSWindowZoomButton).setEnabled_(False)
+        # Tauri's inner_size is content size; pywebview's Cocoa size includes the titlebar.
+        native.setContentSize_(gui.AppKit.NSMakeSize(420, 640))
+        native.center()
+    elif backend == "winforms":
+        native.ShowInTaskbar = False
+        native.MinimizeBox = False
+        native.MaximizeBox = False
+        native.ClientSize = gui.Size(420, 640)
+    elif backend == "gtk":
+        native.set_skip_taskbar_hint(True)
+        native.set_skip_pager_hint(True)
+    elif backend == "qt":
+        native.setWindowFlag(gui.QtCore.Qt.Tool, True)
+
+
 def _run_window(origin: str, timeout: float | None, validate=None) -> httpx.Cookies:
     """Own the native main thread; optional validator supports synthetic native smoke tests."""
     import webview
@@ -278,6 +303,7 @@ def _run_window(origin: str, timeout: float | None, validate=None) -> httpx.Cook
         shadow=True,
         on_top=True,
     )
+    window.events.before_show += lambda: _configure_native_window(window)
     window.events.closed += stopped.set
 
     def poll():

@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -47,13 +48,14 @@ def login(origin: str, timeout: float | None = None) -> httpx.Cookies:
             text=True,
             encoding="utf-8",
             env=environment,
+            start_new_session=os.name == "posix",
         ) as process:
             try:
                 output, _ = process.communicate(
                     request, timeout=timeout + 5 if timeout is not None else None
                 )
             except BaseException as error:
-                process.kill()
+                _stop_process(process)
                 if isinstance(error, subprocess.TimeoutExpired):
                     raise LoginTimedOut(
                         "QueryPie login timed out. Reconnect to open the login window again."
@@ -86,6 +88,17 @@ def login(origin: str, timeout: float | None = None) -> httpx.Cookies:
         raise AuthError(
             "The QueryPie login window exited unexpectedly. Check the native WebView runtime and reconnect."
         ) from None
+
+
+def _stop_process(process) -> None:
+    if os.name == "posix":
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    else:
+        process.kill()
+    process.communicate()
 
 
 def _run_helper() -> None:

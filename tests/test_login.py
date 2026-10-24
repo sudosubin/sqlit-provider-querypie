@@ -411,3 +411,26 @@ def test_private_helper_cancellation_is_typed(monkeypatch):
     _process(monkeypatch, result={"status": "cancelled"})
     with pytest.raises(auth.LoginCancelled):
         login.login(ORIGIN, 30)
+
+
+def test_private_helper_timeout_kills_child(monkeypatch):
+    calls = _process(monkeypatch, result={}, timeout=True)
+    with pytest.raises(auth.AuthError, match="timed out"):
+        login.login(ORIGIN, 0.1)
+    assert calls.killed
+
+
+def test_private_helper_keyboard_interrupt_kills_child(monkeypatch):
+    calls = _process(monkeypatch, result={})
+    process_class = login.subprocess.Popen
+    original = process_class.communicate
+
+    def interrupted(self, request=None, timeout=None):
+        if request is not None:
+            raise KeyboardInterrupt()
+        return original(self)
+
+    monkeypatch.setattr(process_class, "communicate", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        login.login(ORIGIN, 30)
+    assert calls.killed

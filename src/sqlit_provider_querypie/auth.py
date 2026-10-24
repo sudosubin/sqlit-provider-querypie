@@ -36,6 +36,14 @@ class AuthError(RuntimeError):
     """Authentication could not complete; its message contains no credentials."""
 
 
+class LoginCancelled(AuthError):
+    pass
+
+
+class LoginTimedOut(AuthError):
+    pass
+
+
 def normalize_origin(value: str) -> str:
     if not isinstance(value, str) or not value or any(c.isspace() for c in value):
         raise ValueError("QueryPie requires an HTTPS hostname with an optional port.")

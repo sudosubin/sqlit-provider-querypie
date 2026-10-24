@@ -1,0 +1,186 @@
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from http.cookies import SimpleCookie
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from sqlit_provider_querypie import auth, login
+
+ORIGIN = "https://example.invalid:8443"
+
+
+def test_native_cookie_import_preserves_refresh_path_and_filters_idp():
+    jar = login._from_native(
+        [
+            SimpleCookie(
+                "qp_access_token=access; Domain=example.invalid; Path=/; HttpOnly; Secure"
+            ),
+            SimpleCookie(
+                "qp_refresh_token=refresh; Domain=example.invalid; Path=/engine-grpc/api.user.AccountService/RefreshToken; HttpOnly; Secure"
+            ),
+            SimpleCookie("identity=unrelated; Domain=idp.invalid; Path=/"),
+        ],
+        ORIGIN,
+    )
+    assert jar.get("qp_refresh_token") == "refresh"
+    assert "identity" not in jar
+    refresh = next(c for c in jar.jar if c.name == "qp_refresh_token")
+    assert refresh.path == login._REFRESH_PATH
+    assert refresh.get_nonstandard_attr("HttpOnly") is True
+    assert refresh.secure
+
+
+def test_cocoa_cookie_expiration_is_a_native_date():
+    group = SimpleCookie("qp_access_token=value; Domain=example.invalid")
+    group["qp_access_token"]["expires"] = SimpleNamespace(
+        timeIntervalSince1970=lambda: 4102444800.0
+    )
+    cookie = next(iter(login._from_native([group], ORIGIN).jar))
+    assert cookie.expires == 4102444800
+
+
+def test_parent_domain_cookie_without_leading_dot_is_retained():
+    group = SimpleCookie("qp_access_token=value; Domain=example.invalid; Path=/")
+    jar = login._from_native([group], "https://qp.example.invalid")
+    cookie = next(iter(jar.jar))
+    assert cookie.domain_specified
+    assert cookie.domain == "example.invalid"
+
+
+def test_gtk_queries_refresh_url_without_navigating():
+    calls = []
+
+    class Manager:
+        def get_cookies(self, url, cancellable, callback, data):
+            calls.append(url)
+            callback(self, None, None)
+
+        def get_cookies_finish(self, task):
+            return [
+                SimpleNamespace(
+                    to_set_cookie_header=lambda: (
+                        "qp_refresh_token=refresh; Domain=example.invalid; Path="
+                        + login._REFRESH_PATH
+                    )
+                )
+            ]
+
+    gui = SimpleNamespace(
+        __name__="webview.platforms.gtk",
+        BrowserView=SimpleNamespace(instances={"test": SimpleNamespace(cookie_manager=Manager())}),
+        glib=SimpleNamespace(idle_add=lambda function: function()),
+    )
+    window = SimpleNamespace(gui=gui, uid="test", get_cookies=lambda: [])
+    assert login._read_cookies(window, ORIGIN).get("qp_refresh_token") == "refresh"
+    assert calls == [ORIGIN + login._REFRESH_PATH]
+
+
+def _process(monkeypatch, *, result=None, timeout=False):
+    calls = SimpleNamespace(args=None, request=None, killed=False)
+
+    class Process:
+        pid = 123
+
+        def __init__(self, args, **kwargs):
+            calls.args = args
+            assert kwargs["stdout"] is subprocess.PIPE
+            assert kwargs["stderr"] is subprocess.PIPE
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def communicate(self, request=None, timeout=None):
+            if request is not None:
+                calls.request = json.loads(request)
+                if calls.timeout:
+                    raise subprocess.TimeoutExpired(calls.args, timeout)
+            return "native log\n" + login._RESULT + json.dumps(result) + "\n", "private diagnostics"
+
+        def kill(self):
+            calls.killed = True
+
+    calls.timeout = timeout
+    monkeypatch.setattr(login.subprocess, "Popen", Process)
+    monkeypatch.setattr(
+        login.os, "killpg", lambda *args: setattr(calls, "killed", True), raising=False
+    )
+    return calls
+
+
+def test_private_helper_has_fixed_code_and_pipe_only_result(monkeypatch):
+    jar = login._from_native(
+        [SimpleCookie("qp_access_token=secret; Domain=example.invalid")], ORIGIN
+    )
+    calls = _process(monkeypatch, result={"status": "ok", "cookies": auth._cookie_records(jar)})
+    assert login.login(ORIGIN, 30).get("qp_access_token") == "secret"
+    assert calls.args == [login.sys.executable, "-c", login._HELPER]
+    assert ORIGIN not in " ".join(calls.args)
+    assert calls.request == {"origin": ORIGIN, "timeout": 30}
+
+
+def test_private_helper_inherits_programmatically_added_import_paths(tmp_path):
+    parent = """
+import json
+import os
+import sys
+
+sys.path[:] = json.loads(sys.stdin.read())
+from sqlit_provider_querypie import login
+
+assert 'PYTHONPATH' not in os.environ
+login._HELPER = '''
+import sys
+import httpx
+import keyring
+import filelock
+import webview
+import google.protobuf
+from sqlit_provider_querypie import login
+
+if sys.platform == 'darwin':
+    import objc
+    import WebKit
+    import AppKit
+
+def synthetic_window(origin, timeout):
+    cookies = httpx.Cookies()
+    cookies.set('qp_access_token', 'synthetic', domain='example.invalid')
+    return cookies
+
+login._run_window = synthetic_window
+login._run_helper()
+'''
+cookies = login.login('https://example.invalid', 10)
+assert cookies.get('qp_access_token') == 'synthetic'
+assert 'PYTHONPATH' not in os.environ
+print('helper-import-path-ok')
+"""
+    environment = dict(os.environ, PYTHONNOUSERSITE="1")
+    environment.pop("PYTHONPATH", None)
+    effective_paths = [os.path.abspath(path) for path in sys.path]
+    process = subprocess.run(
+        [str(Path(sys.executable).resolve()), "-c", parent],
+        input=json.dumps(effective_paths),
+        env=environment,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert process.returncode == 0, process.stderr
+    assert "helper-import-path-ok" in process.stdout
+
+
+def test_private_helper_cancellation_is_typed(monkeypatch):
+    _process(monkeypatch, result={"status": "cancelled"})
+    with pytest.raises(auth.LoginCancelled):
+        login.login(ORIGIN, 30)

@@ -206,12 +206,53 @@ def _read_cookies(window, origin: str) -> httpx.Cookies:
     return _from_native(cookies, origin)
 
 
+def _isolate_cocoa_store() -> None:
+    """pywebview 6.1 clears the shared WK store even in private mode; isolate it first."""
+    import objc
+    from webview.platforms import cocoa
+
+    host_class = cocoa.BrowserView.WebKitHost
+
+    def initialize_webview(view, frame, configuration):
+        configuration.setWebsiteDataStore_(cocoa.WebKit.WKWebsiteDataStore.nonPersistentDataStore())
+        return objc.super(host_class, view).initWithFrame_configuration_(frame, configuration)
+
+    # Preserve WebKitHost identity: its event handlers explicitly use that class in super().
+    objc.classAddMethods(
+        host_class,
+        [
+            objc.selector(
+                initialize_webview,
+                selector=b"initWithFrame:configuration:",
+                signature=host_class.initWithFrame_configuration_.signature,
+            )
+        ],
+    )
+
+    original_init = cocoa.BrowserView.__init__
+
+    def initialize(view, window):
+        private = cocoa._state["private_mode"]
+        try:
+            # The isolated native configuration is already private; skip default-store deletion.
+            cocoa._state["private_mode"] = False
+            original_init(view, window)
+        finally:
+            cocoa._state["private_mode"] = private
+        view.datastore = view.webview.configuration().websiteDataStore()
+
+    cocoa.BrowserView.__init__ = initialize
+
+
 def _run_window(origin: str, timeout: float | None, validate=None) -> httpx.Cookies:
     """Own the native main thread; optional validator supports synthetic native smoke tests."""
     import webview
 
     from .client import QueryPieClient
     from .grpcweb import GrpcError
+
+    if sys.platform == "darwin":
+        _isolate_cocoa_store()
 
     if validate is None:
 

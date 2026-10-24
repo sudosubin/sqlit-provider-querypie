@@ -4,10 +4,12 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from http.cookies import SimpleCookie
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
+import httpx
 import pytest
 
 from sqlit_provider_querypie import auth, login
@@ -51,6 +53,113 @@ def test_parent_domain_cookie_without_leading_dot_is_retained():
     cookie = next(iter(jar.jar))
     assert cookie.domain_specified
     assert cookie.domain == "example.invalid"
+
+
+def test_cocoa_isolation_never_clears_shared_store(monkeypatch):
+    persistent = object()
+    private = object()
+    state = {"private_mode": True}
+    cleared = []
+
+    class Configuration:
+        store = persistent
+
+        def setWebsiteDataStore_(self, store):
+            self.store = store
+
+        def websiteDataStore(self):
+            return self.store
+
+    class Native:
+        def initWithFrame_configuration_(self, frame, config):
+            self.config = config
+            return self
+
+        def configuration(self):
+            return self.config
+
+    Native.initWithFrame_configuration_.signature = b"native-signature"
+
+    class Host(Native):
+        pass
+
+    class View:
+        WebKitHost = Host
+
+        def __init__(self, window):
+            self.webview = self.WebKitHost().initWithFrame_configuration_(None, Configuration())
+            self.datastore = persistent
+            if state["private_mode"]:
+                cleared.append(persistent)
+
+    cocoa = SimpleNamespace(
+        BrowserView=View,
+        _state=state,
+        WebKit=SimpleNamespace(
+            WKWebsiteDataStore=SimpleNamespace(nonPersistentDataStore=lambda: private)
+        ),
+    )
+    objc = SimpleNamespace(
+        super=super,
+        selector=lambda function, **kwargs: function,
+        classAddMethods=lambda cls, methods: setattr(
+            cls, "initWithFrame_configuration_", methods[0]
+        ),
+    )
+    package = ModuleType("webview")
+    platforms = ModuleType("webview.platforms")
+    platforms.cocoa = cocoa
+    package.platforms = platforms
+    monkeypatch.setitem(sys.modules, "objc", objc)
+    monkeypatch.setitem(sys.modules, "webview", package)
+    monkeypatch.setitem(sys.modules, "webview.platforms", platforms)
+    login._isolate_cocoa_store()
+    view = View(None)
+    assert cleared == []
+    assert view.datastore is private
+    assert view.webview.configuration().websiteDataStore() is private
+    assert state["private_mode"] is True
+    assert View.WebKitHost is Host
+
+
+def test_login_retries_transient_validation_without_default_deadline(monkeypatch):
+    class Event:
+        def __iadd__(self, listener):
+            return self
+
+    loaded = threading.Event()
+    loaded.set()
+    stopped = threading.Event()
+    window = SimpleNamespace(
+        events=SimpleNamespace(before_show=Event(), closed=Event(), loaded=loaded),
+        get_current_url=lambda: ORIGIN,
+        destroy=stopped.set,
+    )
+    attempts = []
+
+    def validate(cookies):
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise httpx.ConnectError("temporary network failure")
+        return cookies
+
+    monkeypatch.setattr(login, "_isolate_cocoa_store", lambda: None)
+    monkeypatch.setattr(
+        login,
+        "_read_cookies",
+        lambda *args: login._from_native(
+            [SimpleCookie("qp_access_token=valid; Domain=example.invalid; Path=/")], ORIGIN
+        ),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "webview",
+        SimpleNamespace(
+            create_window=lambda *args, **kwargs: window, start=lambda poll, **kwargs: poll()
+        ),
+    )
+    assert login._run_window(ORIGIN, None, validate=validate).get("qp_access_token") == "valid"
+    assert len(attempts) == 2
 
 
 def test_gtk_queries_refresh_url_without_navigating():

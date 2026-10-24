@@ -6,6 +6,7 @@ import subprocess
 import sys
 import threading
 from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -434,3 +435,83 @@ def test_private_helper_keyboard_interrupt_kills_child(monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         login.login(ORIGIN, 30)
     assert calls.killed
+
+
+@pytest.mark.skipif(
+    os.environ.get("SQLIT_NATIVE_WEBVIEW_TEST") != "1",
+    reason="Opt in to a visible, synthetic localhost WebView smoke test",
+)
+def test_native_webview_extracts_httponly_path_cookie():
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header(
+                "Set-Cookie", "qp_access_token=synthetic-access; Path=/; HttpOnly; Max-Age=60"
+            )
+            self.send_header(
+                "Set-Cookie",
+                "qp_refresh_token=synthetic-refresh; Path="
+                + login._REFRESH_PATH
+                + "; HttpOnly; Max-Age=60",
+            )
+            self.end_headers()
+            self.wfile.write(
+                b"<html><title>Synthetic login test</title><p>Local test; this window closes automatically.</p></html>"
+            )
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    script = """
+import sys
+from sqlit_provider_querypie.login import _run_window, _REFRESH_PATH
+
+def validate(cookies):
+    if sys.platform == 'darwin':
+        from webview.platforms import cocoa
+        native = next(iter(cocoa.BrowserView.instances.values()))
+        assert not native.webview.configuration().websiteDataStore().isPersistent()
+        assert not native.datastore.isPersistent()
+        appkit = cocoa.AppKit
+        window = native.window
+        assert cocoa.BrowserView.app.activationPolicy() == appkit.NSApplicationActivationPolicyAccessory
+        assert not window.styleMask() & appkit.NSMiniaturizableWindowMask
+        assert not window.styleMask() & appkit.NSResizableWindowMask
+        assert not window.standardWindowButton_(appkit.NSWindowZoomButton).isEnabled()
+        assert window.hasShadow()
+        assert window.level() == appkit.NSStatusWindowLevel
+        content = window.contentRectForFrameRect_(window.frame())
+        assert (content.size.width, content.size.height) == (420, 640)
+        frame, screen = window.frame(), window.screen().visibleFrame()
+        assert abs(frame.origin.x - (screen.origin.x + (screen.size.width - frame.size.width) / 2)) < 2
+        assert screen.origin.y <= frame.origin.y
+        assert frame.origin.y + frame.size.height <= screen.origin.y + screen.size.height
+    assert cookies.get('qp_access_token') == 'synthetic-access'
+    assert cookies.get('qp_refresh_token') == 'synthetic-refresh'
+    refresh = next(c for c in cookies.jar if c.name == 'qp_refresh_token')
+    assert refresh.path == _REFRESH_PATH
+    assert refresh.get_nonstandard_attr('HttpOnly')
+
+_run_window(sys.argv[1], 12, validate=validate)
+print('native-cookie-smoke-ok')
+"""
+    try:
+        try:
+            process = subprocess.run(
+                [sys.executable, "-c", script, f"http://127.0.0.1:{server.server_port}"],
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+        except subprocess.TimeoutExpired as error:
+            pytest.fail((error.stderr or b"Native WebView timed out").decode())
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+    assert process.returncode == 0, process.stderr
+    assert "native-cookie-smoke-ok" in process.stdout

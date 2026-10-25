@@ -2,16 +2,29 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import math
+import threading
+import time
 from http.cookiejar import Cookie
+from pathlib import Path
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 import httpx
+from filelock import FileLock
 from sqlit.domains.connections.app.credentials import (
     KeyringCredentialsService,
     is_keyring_usable,
 )
+from sqlit.shared.core.store import CONFIG_DIR
 
+from .client import QueryPieClient
+from .grpcweb import GrpcError
+
+_LOCKS: dict[str, threading.RLock] = {}
+_LOCKS_GUARD = threading.Lock()
 _COOKIE_FIELDS = (
     "version",
     "name",
@@ -151,3 +164,92 @@ class _CredentialStore:
             raise AuthError(
                 "Cannot save QueryPie credentials; unlock the system credential store and reconnect."
             ) from None
+
+
+def _login(origin: str, timeout: float) -> httpx.Cookies:
+    from .login import login
+
+    return login(origin, timeout)
+
+
+def _lock_path(origin: str) -> Path:
+    directory = CONFIG_DIR / "querypie" / "auth"
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return directory / (hashlib.sha256(origin.encode()).hexdigest() + ".lock")
+
+
+class AuthManager:
+    def __init__(self, origin: str, timeout: float = 120):
+        self.origin = normalize_origin(origin)
+        self.timeout = float(timeout)
+        if not math.isfinite(self.timeout) or self.timeout <= 0:
+            raise ValueError("QueryPie timeout must be a finite positive number.")
+
+    def ensure_authenticated(self, rejected_cookies: httpx.Cookies | None = None) -> httpx.Cookies:
+        with _LOCKS_GUARD:
+            thread_lock = _LOCKS.setdefault(self.origin, threading.RLock())
+        path = _lock_path(self.origin)
+        thread_lock.acquire()
+        try:
+            with FileLock(str(path), timeout=-1, mode=0o600):
+                return self._ensure_locked(path.with_suffix(".failed"), rejected_cookies)
+        finally:
+            thread_lock.release()
+
+    def _ensure_locked(self, failed: Path, rejected: httpx.Cookies | None) -> httpx.Cookies:
+        # Briefly share cancellation with sqlit's concurrent connect/catalog workers.
+        try:
+            if time.time() - failed.stat().st_mtime < 5:
+                kind = failed.read_text()
+                if kind == "cancelled":
+                    raise LoginCancelled(
+                        "QueryPie login was cancelled. Reconnect in a few seconds to try again."
+                    )
+                raise AuthError(
+                    "The previous QueryPie login did not complete. Reconnect in a few seconds to try again."
+                )
+        except FileNotFoundError:
+            pass
+        store = _CredentialStore(self.origin)
+        cookies = store.load()
+        if _has_cookie(cookies, "qp_access_token") or _has_cookie(cookies, "qp_refresh_token"):
+            client = QueryPieClient(
+                self.origin, cookies=cookies, window_id=uuid4().hex, timeout=self.timeout
+            )
+            try:
+                # A concurrent worker may already have replaced the rejected token.
+                if rejected is None or _cookie_records(cookies) != _cookie_records(rejected):
+                    try:
+                        client.connections()
+                    except GrpcError as error:
+                        if not error.is_auth_expired:
+                            raise
+                    else:
+                        store.save(client.cookies)
+                        return client.cookies
+                if _has_cookie(client.cookies, "qp_refresh_token"):
+                    try:
+                        client.refresh_access_token()
+                        # Rotation invalidates the previous refresh token even if validation fails.
+                        store.save(client.cookies)
+                        client.connections()
+                    except GrpcError as error:
+                        if not error.is_auth_expired:
+                            raise
+                    else:
+                        store.save(client.cookies)
+                        return client.cookies
+            finally:
+                client.close()
+        try:
+            cookies = _login(self.origin, None)
+        except AuthError as error:
+            failed.write_text("cancelled" if isinstance(error, LoginCancelled) else "failed")
+            raise
+        if not _has_cookie(cookies, "qp_access_token"):
+            raise AuthError(
+                "QueryPie login did not return an access token. Reconnect to try again."
+            )
+        store.save(cookies)
+        failed.unlink(missing_ok=True)
+        return cookies

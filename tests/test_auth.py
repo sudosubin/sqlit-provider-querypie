@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 from http.cookiejar import Cookie
+from types import SimpleNamespace
 
 import httpx
 import pytest
 
 from sqlit_provider_querypie import auth
+from sqlit_provider_querypie.grpcweb import GrpcError
 
 ORIGIN = "https://example.invalid:8443"
 REFRESH = "/engine-grpc/api.user.AccountService/RefreshToken"
@@ -18,6 +20,52 @@ def cookies(access="valid", refresh="refresh"):
     if refresh:
         result.set("qp_refresh_token", refresh, domain="example.invalid", path=REFRESH)
     return result
+
+
+@pytest.fixture
+def boundary(monkeypatch, tmp_path):
+    monkeypatch.setattr(auth, "CONFIG_DIR", tmp_path)
+    state = SimpleNamespace(cookies=httpx.Cookies(), logins=0, refreshes=0, checks=0, saved=0)
+
+    class Store:
+        def __init__(self, origin):
+            assert origin == ORIGIN
+
+        def load(self):
+            return httpx.Cookies(state.cookies)
+
+        def save(self, value):
+            state.cookies = httpx.Cookies(value)
+            state.saved += 1
+
+    class Client:
+        def __init__(self, origin, cookies, **kwargs):
+            self.cookies = httpx.Cookies(cookies)
+
+        def connections(self):
+            state.checks += 1
+            if self.cookies.get("qp_access_token") != "valid":
+                raise GrpcError(code="16", message="expired")
+            return []
+
+        def refresh_access_token(self):
+            state.refreshes += 1
+            if self.cookies.get("qp_refresh_token") == "expired":
+                raise GrpcError(code="16", message="expired")
+            self.cookies = cookies(refresh="rotated")
+            return self.cookies
+
+        def close(self):
+            pass
+
+    def login(origin, timeout):
+        state.logins += 1
+        return cookies()
+
+    monkeypatch.setattr(auth, "_CredentialStore", Store)
+    monkeypatch.setattr(auth, "QueryPieClient", Client)
+    monkeypatch.setattr(auth, "_login", login)
+    return state
 
 
 @pytest.mark.parametrize(
@@ -40,6 +88,36 @@ def test_origin_rejects_unsafe_inputs(value):
 def test_origin_canonicalizes_port_and_case():
     assert auth.normalize_origin("HTTPS://EXAMPLE.INVALID:443/") == "https://example.invalid"
     assert auth.normalize_origin("[::1]:8443") == "https://[::1]:8443"
+
+
+def test_first_connect_logs_in_and_next_connect_reuses_credentials(boundary):
+    manager = auth.AuthManager(ORIGIN)
+    assert manager.ensure_authenticated().get("qp_access_token") == "valid"
+    manager.ensure_authenticated()
+    assert boundary.logins == 1
+    assert boundary.checks == 1
+
+
+def test_expired_access_refreshes_and_persists_rotation(boundary):
+    boundary.cookies = cookies(access="expired")
+    result = auth.AuthManager(ORIGIN).ensure_authenticated()
+    assert result.get("qp_refresh_token") == "rotated"
+    assert boundary.cookies.get("qp_refresh_token") == "rotated"
+    assert boundary.logins == 0
+    assert boundary.refreshes == 1
+
+
+def test_expired_refresh_opens_login(boundary):
+    boundary.cookies = cookies(access="expired", refresh="expired")
+    auth.AuthManager(ORIGIN).ensure_authenticated()
+    assert boundary.logins == 1
+
+
+def test_rejected_cookie_does_not_validate_same_token_again(boundary):
+    boundary.cookies = cookies()
+    auth.AuthManager(ORIGIN).ensure_authenticated(rejected_cookies=cookies())
+    assert boundary.refreshes == 1
+    assert boundary.checks == 1
 
 
 def test_cookie_scope_and_httponly_roundtrip():

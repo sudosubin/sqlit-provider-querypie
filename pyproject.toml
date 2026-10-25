@@ -14,6 +14,7 @@ dependencies = [
   "protobuf>=7.36.2,<8",
   "msgpack>=1",
   "keyring>=24",
+  "filelock>=3.13",
   "pywebview>=6.1,<6.2",
 ]
 

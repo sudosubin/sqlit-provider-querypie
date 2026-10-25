@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from http.cookiejar import Cookie
 from types import SimpleNamespace
 
@@ -118,6 +120,73 @@ def test_rejected_cookie_does_not_validate_same_token_again(boundary):
     auth.AuthManager(ORIGIN).ensure_authenticated(rejected_cookies=cookies())
     assert boundary.refreshes == 1
     assert boundary.checks == 1
+
+
+def test_other_worker_updated_rejected_credentials(boundary):
+    boundary.cookies = cookies()
+    auth.AuthManager(ORIGIN).ensure_authenticated(rejected_cookies=cookies(access="expired"))
+    assert boundary.refreshes == 0
+    assert boundary.logins == 0
+
+
+def test_concurrent_connects_share_one_login(boundary, monkeypatch):
+    entered = threading.Event()
+    release = threading.Event()
+
+    def login(origin, timeout):
+        boundary.logins += 1
+        entered.set()
+        assert release.wait(3)
+        return cookies()
+
+    monkeypatch.setattr(auth, "_login", login)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(auth.AuthManager(ORIGIN).ensure_authenticated)
+        assert entered.wait(3)
+        second = executor.submit(auth.AuthManager(ORIGIN).ensure_authenticated)
+        release.set()
+        assert first.result().get("qp_access_token") == "valid"
+        assert second.result().get("qp_access_token") == "valid"
+    assert boundary.logins == 1
+
+
+def test_cancelled_login_does_not_reopen_for_sqlit_retry(boundary, monkeypatch):
+    def login(origin, timeout):
+        boundary.logins += 1
+        raise auth.LoginCancelled("cancelled")
+
+    monkeypatch.setattr(auth, "_login", login)
+    for _ in range(2):
+        with pytest.raises(auth.LoginCancelled):
+            auth.AuthManager(ORIGIN).ensure_authenticated()
+    assert boundary.logins == 1
+
+
+def test_network_error_does_not_start_interactive_login(boundary, monkeypatch):
+    boundary.cookies = cookies()
+
+    def fail(self):
+        raise httpx.ConnectError("unreachable")
+
+    monkeypatch.setattr(auth.QueryPieClient, "connections", fail)
+    with pytest.raises(httpx.ConnectError):
+        auth.AuthManager(ORIGIN).ensure_authenticated()
+    assert boundary.logins == 0
+
+
+def test_rotation_is_saved_before_post_refresh_network_failure(boundary, monkeypatch):
+    boundary.cookies = cookies(access="expired")
+
+    def check(self):
+        if self.cookies.get("qp_access_token") == "expired":
+            raise GrpcError(code="16", message="expired")
+        raise httpx.ConnectError("network failed after refresh")
+
+    monkeypatch.setattr(auth.QueryPieClient, "connections", check)
+    with pytest.raises(httpx.ConnectError):
+        auth.AuthManager(ORIGIN).ensure_authenticated()
+    assert boundary.cookies.get("qp_refresh_token") == "rotated"
+    assert boundary.logins == 0
 
 
 def test_cookie_scope_and_httponly_roundtrip():

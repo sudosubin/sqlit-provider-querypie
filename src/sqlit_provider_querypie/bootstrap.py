@@ -1,0 +1,42 @@
+"""Register providers in memory without changing installed sqlit files."""
+
+import sys
+from enum import Enum
+
+_installed = False
+
+
+def install() -> None:
+    global _installed
+    if _installed:
+        return
+
+    import sqlit
+    from sqlit.domains.connections.domain import config
+
+    # shortcut: internal registration APIs; test this shim before upgrading sqlit.
+    if sqlit.__version__ != "1.6.4":
+        raise RuntimeError(f"sqlit-provider-querypie requires sqlit 1.6.4, got {sqlit.__version__}")
+
+    original_type, original_order = config.DatabaseType, config.DATABASE_TYPE_DISPLAY_ORDER
+    members = {item.name: item.value for item in original_type}
+    members.update(QUERYPIE_MYSQL="querypie_mysql", QUERYPIE_POSTGRESQL="querypie_postgresql")
+    extended = Enum("DatabaseType", members, type=str, module=config.__name__)
+    order = [extended(item.value) for item in original_order]
+    order += [extended.QUERYPIE_MYSQL, extended.QUERYPIE_POSTGRESQL]
+
+    # Another provider may already have imported UI modules with enum aliases.
+    for name, module in list(sys.modules.items()):
+        if name.startswith("sqlit.") and module is not None:
+            if getattr(module, "DatabaseType", None) is original_type:
+                module.DatabaseType = extended
+            if getattr(module, "DATABASE_TYPE_DISPLAY_ORDER", None) is original_order:
+                module.DATABASE_TYPE_DISPLAY_ORDER = order
+
+    from sqlit.domains.connections.providers.catalog import get_supported_db_types
+
+    get_supported_db_types()
+    from .provider import register_providers
+
+    register_providers()
+    _installed = True

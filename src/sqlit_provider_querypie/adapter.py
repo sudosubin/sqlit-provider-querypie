@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 
 import sqlparse
+from sqlit.domains.connections.providers.adapters.base import ColumnInfo
 from sqlit.domains.connections.providers.catalog import get_provider
 from sqlit.domains.query.app.multi_statement import split_statements
 from sqlit.domains.query.app.query_service import KeywordQueryAnalyzer
@@ -12,6 +13,7 @@ from sqlit.domains.query.editing.comments import is_comment_only_statement
 
 from .auth import normalize_origin
 from .connection import QueryPieConnection
+from .grpcweb import ProtocolError
 
 
 def _validate_sql(sql: str) -> None:
@@ -113,3 +115,17 @@ class QueryPieAdapter:
 
     def get_views(self, connection, database=None):
         return []
+
+    def get_columns(self, connection, table, database=None, schema=None):
+        # The structure RPC accepts a table name but has no separate schema field.
+        target = f"{schema}.{table}" if schema else table
+        result = connection.get_table_structure(target, database)
+        headers = [header.casefold().replace("_", "") for header in result.headers]
+        try:
+            name_index = headers.index("columnname")
+            type_index = headers.index("datatype")
+        except ValueError:
+            raise ProtocolError("QueryPie table structure has no column name/type fields") from None
+        if any(len(row) <= max(name_index, type_index) for row in result.rows):
+            raise ProtocolError("QueryPie table structure row does not match its fields")
+        return [ColumnInfo(name=row[name_index], data_type=row[type_index]) for row in result.rows]

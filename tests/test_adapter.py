@@ -1,3 +1,4 @@
+import pytest
 from sqlit.domains.connections.providers.catalog import get_provider
 
 
@@ -23,4 +24,30 @@ def test_empty_and_duplicate_columns_preserve_values(config_factory, fake_server
         [(7, None)],
         False,
     )
+    connection.close()
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT 1; SELECT 2",
+        "-- comments only",
+        "BEGIN/* comment */;",
+        "/* leading */BEGIN;",
+        "START TRANSACTION",
+        "COMMIT",
+        "ROLLBACK TO SAVEPOINT point",
+        "ABORT",
+        "PREPARE TRANSACTION 'transaction-id'",
+        "SAVEPOINT point",
+        "SET search_path = audit",
+        "USE other_db",
+    ],
+)
+def test_unsupported_sql_is_rejected_before_submission(sql, config_factory, fake_server):
+    adapter = get_provider("querypie_postgresql").connection_factory
+    connection = adapter.connect(config_factory())
+    with pytest.raises(ValueError):
+        adapter.execute_non_query(connection, sql)
+    assert fake_server.queries() == []
     connection.close()

@@ -4,11 +4,39 @@ from __future__ import annotations
 
 import math
 
+import sqlparse
 from sqlit.domains.connections.providers.catalog import get_provider
+from sqlit.domains.query.app.multi_statement import split_statements
 from sqlit.domains.query.app.query_service import KeywordQueryAnalyzer
+from sqlit.domains.query.editing.comments import is_comment_only_statement
 
 from .auth import normalize_origin
 from .connection import QueryPieConnection
+
+
+def _validate_sql(sql: str) -> None:
+    statements = [part for part in split_statements(sql) if not is_comment_only_statement(part)]
+    if len(statements) != 1:
+        raise ValueError("QueryPie supports one statement per call.")
+    first = sqlparse.parse(statements[0])[0].token_first(skip_cm=True)
+    if first is not None and first.value.upper().split()[0] in {
+        "BEGIN",
+        "START",
+        "COMMIT",
+        "END",
+        "ROLLBACK",
+        "ABORT",
+        "SAVEPOINT",
+        "RELEASE",
+        "PREPARE",
+        "SET",
+        "USE",
+    }:
+        # The known web protocol does not establish transaction/session-control semantics.
+        raise ValueError(
+            "QueryPie transaction and session-control statements are unsupported; "
+            "use connection settings."
+        )
 
 
 class QueryPieAdapter:
@@ -59,6 +87,7 @@ class QueryPieAdapter:
         return QueryPieConnection(config, self.engine)
 
     def _query(self, connection, query, max_rows=None, *, database=None):
+        _validate_sql(query)
         limit = 1000 if max_rows is None else max_rows
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 2**31 - 1:
             raise ValueError("QueryPie row limit must be between 1 and 2147483647.")

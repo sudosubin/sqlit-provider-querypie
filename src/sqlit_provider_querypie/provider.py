@@ -20,7 +20,13 @@ MYSQL_SCHEMA = ConnectionSchema(
     ),
 )
 POSTGRESQL_SCHEMA = replace(
-    MYSQL_SCHEMA, db_type="querypie_postgresql", display_name="QueryPie (PostgreSQL)"
+    MYSQL_SCHEMA,
+    db_type="querypie_postgresql",
+    display_name="QueryPie (PostgreSQL)",
+    fields=MYSQL_SCHEMA.fields
+    + (
+        SchemaField("querypie_schema", "Schema", placeholder="(empty = browse all)", advanced=True),
+    ),
 )
 
 

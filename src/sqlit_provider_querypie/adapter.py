@@ -73,6 +73,8 @@ class QueryPieAdapter:
         timeout = float(120 if timeout_option is None or timeout_option == "" else timeout_option)
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("Request timeout must be a finite positive number.")
+        if self.engine == "mysql" and config.get_option("querypie_schema"):
+            raise ValueError("MySQL uses the Database field instead of a separate schema.")
         name = config.get_option("querypie_connection")
         if not isinstance(name, str) or not name.strip():
             raise ValueError("QueryPie Connection is required.")
@@ -106,7 +108,12 @@ class QueryPieAdapter:
         return connection.get_databases()
 
     def get_tables(self, connection, database=None):
-        schemas = connection.get_schemas(database) if self.engine == "postgresql" else [""]
+        selected = connection.config.get_option("querypie_schema")
+        schemas = (
+            [selected]
+            if selected
+            else (connection.get_schemas(database) if self.engine == "postgresql" else [""])
+        )
         return [
             (schema, table)
             for schema in schemas

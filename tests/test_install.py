@@ -136,3 +136,30 @@ def test_stock_console_script_autoload_and_execution(
     assert error.returncode != 0 and "one statement" in error.stdout + error.stderr
     assert len([call for call in calls() if call["event"] == "query"]) == before
     assert len([call for call in calls() if call["event"] == "login"]) == 1
+
+
+@pytest.mark.parametrize("order", ["redis_first", "querypie_first"])
+def test_redis_plugin_coexistence(order, installed_cli):
+    redis_src = Path(__file__).resolve().parents[2] / "sqlit-provider-redis" / "src"
+    if not redis_src.is_dir():
+        pytest.skip("Redis plugin sibling is not present")
+    script = f"""
+import sys
+sys.path.insert(0, {str(redis_src)!r})
+from sqlit_provider_querypie.bootstrap import install as querypie
+from sqlit_provider_redis.bootstrap import install as redis
+first, second = (redis, querypie) if {order!r} == 'redis_first' else (querypie, redis)
+first()
+second()
+from sqlit.domains.connections.domain.config import DatabaseType
+from sqlit.domains.connections.ui.screens.connection import DatabaseType as ui_type
+from sqlit.domains.connections.ui.connection_form import DatabaseType as form_type
+for enum in (DatabaseType, ui_type, form_type):
+    for kind in ('querypie_mysql', 'querypie_postgresql', 'redis', 'valkey'):
+        assert enum(kind).value == kind
+from sqlit.domains.shell.app.main import SSMSTUI
+assert SSMSTUI.__module__ == 'sqlit_provider_redis.tui'
+"""
+    env = dict(os.environ)
+    env.pop("PYTHONPATH", None)
+    subprocess.run([str(installed_cli["python"]), "-c", script], check=True, env=env)

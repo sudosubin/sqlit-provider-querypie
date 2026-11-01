@@ -20,7 +20,7 @@ dependencies = [
 
 [project.optional-dependencies]
 host = ["sqlit-tui==1.6.4"]
-test = ["build", "hatchling>=1.26", "pip", "pytest>=7", "ruff"]
+test = ["build", "hatchling>=1.26", "pip", "pytest>=7", "pytest-asyncio>=0.23", "ruff"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/sqlit_provider_querypie"]
@@ -33,6 +33,8 @@ include = ["src", "tests", "pyproject.toml", "LICENSE"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 
 [tool.ruff]
 line-length = 100

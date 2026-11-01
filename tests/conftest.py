@@ -21,6 +21,11 @@ install()
 
 from sqlit.domains.connections.domain.config import ConnectionConfig, TcpEndpoint
 from sqlit.domains.connections.providers.catalog import get_provider
+from sqlit.domains.connections.store.memory import InMemoryConnectionStore
+from sqlit.domains.query.store.memory import InMemoryHistoryStore
+from sqlit.domains.shell.store.settings import SettingsStore
+from sqlit.shared.app.runtime import RuntimeConfig
+from sqlit.shared.app.services import build_app_services
 
 _real_cli = Path(shutil.which("querypie") or "/nonexistent/querypie").resolve()
 
@@ -67,6 +72,29 @@ def config_factory():
         )
 
     return make
+
+
+@pytest.fixture
+def services(tmp_path):
+    def build(connections):
+        settings = SettingsStore(file_path=tmp_path / "settings.json")
+        settings.save_all(
+            {
+                "theme": "textual-ansi",
+                "process_worker": False,
+                "process_worker_warm_on_idle": False,
+                "allow_plaintext_credentials": True,
+            }
+        )
+        return build_app_services(
+            RuntimeConfig(project_dir=tmp_path, settings_path=tmp_path / "settings.json"),
+            settings_store=settings,
+            connection_store=InMemoryConnectionStore(connections),
+            history_store=InMemoryHistoryStore(),
+            docker_detector=lambda: (None, []),
+        )
+
+    return build
 
 
 @pytest.fixture(scope="session")

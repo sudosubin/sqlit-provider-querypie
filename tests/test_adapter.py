@@ -66,6 +66,33 @@ def test_first_connect_logs_in_and_warm_connect_reuses_auth(config_factory, fake
     second.close()
 
 
+def test_closed_session_is_reused_with_its_window_and_database(config_factory, fake_server):
+    adapter = get_provider("querypie_postgresql").connection_factory
+    config = config_factory()
+    first = adapter.connect(config)
+    session, window = first.session.session, first.window_id
+    first.close()
+
+    second = adapter.connect(config)
+    assert (second.session.session, second.window_id) == (session, window)
+    assert len([call for call in fake_server.calls if call["event"] == "open"]) == 1
+    assert adapter.execute_query(second, "SELECT 1")[1] == [("SELECT 1", "example_db", None)]
+    second.close()
+
+
+def test_stale_reused_session_is_reopened_once(config_factory, fake_server):
+    adapter = get_provider("querypie_postgresql").connection_factory
+    first = adapter.connect(config_factory())
+    old_session = first.session.session
+    first.close()
+    second = adapter.connect(config_factory())
+    assert second.session.session == old_session
+    fake_server.mode = "parse_stale_once"
+    assert adapter.execute_query(second, "SELECT 1")[1] == [("SELECT 1", "example_db", None)]
+    assert second.session.session != old_session
+    second.close()
+
+
 def test_empty_and_duplicate_columns_preserve_values(config_factory, fake_server):
     adapter = get_provider("querypie_postgresql").connection_factory
     connection = adapter.connect(config_factory())

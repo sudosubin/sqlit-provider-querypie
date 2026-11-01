@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from threading import RLock
 from uuid import uuid4
 
-from .auth import AuthManager, normalize_origin
+from .auth import AuthManager, _cookie_records, normalize_origin
 from .client import QueryError, QueryPieClient
 from .grpcweb import GrpcError
+from .session_cache import SessionLease
 
 
 class QueryPieConnection:
@@ -19,29 +22,54 @@ class QueryPieConnection:
         self.timeout = float(120 if timeout is None or timeout == "" else timeout)
         self._lock = RLock()
         self._closed = False
+        self._lease = None
         self.auth = AuthManager(self.origin, self.timeout)
         self._cookies = self.auth.ensure_authenticated()
         self.client = self._new_client()
         self.session = None
         self.database = config.tcp_endpoint.database or ""
         try:
+            self._lease = SessionLease.acquire(
+                self.origin,
+                config.get_option("querypie_connection"),
+                self.engine,
+                self.database,
+            )
             self._read(self._open)
         except BaseException:
             self.close()
             raise
 
-    def _new_client(self):
-        self.window_id = uuid4().hex
+    def _new_client(self, window_id=None):
+        self.window_id = window_id or uuid4().hex
         return QueryPieClient(self.origin, self._cookies, self.window_id, self.timeout)
+
+    def _auth_digest(self):
+        records = _cookie_records(self._cookies)
+        return hashlib.sha256(json.dumps(records, sort_keys=True).encode()).hexdigest()
 
     def _open(self):
         name = self.config.get_option("querypie_connection")
+        if self._lease is not None:
+            cached = self._lease.load(self._auth_digest(), name)
+            if cached is not None:
+                opened, window_id = cached
+                self.client.close()
+                self.client = self._new_client(window_id)
+                self.session = opened
+                self.database = self.database or opened.db
+                return
         opened = self.client.open_session(name, self.engine)
         database = self.database or opened.db
         if database and database != opened.db:
             self.client.change_database(opened.instance_uuid, database)
         self.session = opened
         self.database = database
+        if self._lease is not None and opened.connection_name == name:
+            try:
+                self._lease.save(opened, self._auth_digest(), self.window_id)
+            except OSError:
+                pass  # Session reuse is optional when sqlit's config dir is read-only.
 
     def _recover(self, error):
         if error.is_auth_expired:
@@ -54,6 +82,11 @@ class QueryPieConnection:
             self.client.set_cookies(self._cookies)
             return
         # Login can select another user; a new window must receive a fresh DB session.
+        if self._lease is not None:
+            try:
+                self._lease.invalidate()
+            except OSError:
+                pass
         self.client.close()
         self.session = None
         try:
@@ -157,4 +190,8 @@ class QueryPieConnection:
         with self._lock:
             if not self._closed:
                 self._closed = True
-                self.client.close()
+                try:
+                    self.client.close()
+                finally:
+                    if self._lease is not None:
+                        self._lease.release()

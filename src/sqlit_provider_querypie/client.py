@@ -47,6 +47,7 @@ class OpenedSession:
     db: str
     instance_uuid: str
     db_type: int
+    connection_name: str = ""
 
 
 @dataclass(frozen=True)
@@ -180,7 +181,9 @@ class QueryPieClient:
         )
         if not opened.session:
             raise ProtocolError("QueryPie open returned no session")
-        return OpenedSession(opened.session, opened.db, instance.uuid, connection.db_type)
+        return OpenedSession(
+            opened.session, opened.db, instance.uuid, connection.db_type, connection.name
+        )
 
     def change_database(self, instance_uuid: str, db: str) -> None:
         # QueryPie binds this selection to the request's window ID, not the session field.

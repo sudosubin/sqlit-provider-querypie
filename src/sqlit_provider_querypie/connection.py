@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from threading import RLock
 from uuid import uuid4
 
@@ -13,13 +14,20 @@ from .grpcweb import GrpcError
 from .session_cache import SessionLease
 
 
+def request_timeout(config) -> float:
+    value = config.get_option("querypie_timeout")
+    timeout = float(120 if value is None or value == "" else value)
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("Request timeout must be a finite positive number.")
+    return timeout
+
+
 class QueryPieConnection:
     def __init__(self, config, engine):
         self.config = config
         self.engine = engine
         self.origin = normalize_origin(config.tcp_endpoint.host)
-        timeout = config.get_option("querypie_timeout")
-        self.timeout = float(120 if timeout is None or timeout == "" else timeout)
+        self.timeout = request_timeout(config)
         self._lock = RLock()
         self._closed = False
         self._lease = None

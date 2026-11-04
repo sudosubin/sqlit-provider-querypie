@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import math
-
 import sqlparse
 from sqlit.domains.connections.providers.adapters.base import ColumnInfo
 from sqlit.domains.connections.providers.catalog import get_provider
@@ -12,7 +10,7 @@ from sqlit.domains.query.app.query_service import KeywordQueryAnalyzer
 from sqlit.domains.query.editing.comments import is_comment_only_statement
 
 from .auth import normalize_origin
-from .connection import QueryPieConnection
+from .connection import QueryPieConnection, request_timeout
 from .grpcweb import ProtocolError
 
 
@@ -69,10 +67,7 @@ class QueryPieAdapter:
             )
         if config.tunnel and config.tunnel.enabled:
             raise ValueError("QueryPie uses HTTPS; SSH tunnels are unavailable.")
-        timeout_option = config.get_option("querypie_timeout")
-        timeout = float(120 if timeout_option is None or timeout_option == "" else timeout_option)
-        if not math.isfinite(timeout) or timeout <= 0:
-            raise ValueError("Request timeout must be a finite positive number.")
+        request_timeout(config)
         if self.engine == "mysql" and config.get_option("querypie_schema"):
             raise ValueError("MySQL uses the Database field instead of a separate schema.")
         name = config.get_option("querypie_connection")

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 import threading
 import time
 from http.cookiejar import Cookie
@@ -181,9 +180,7 @@ def _lock_path(origin: str) -> Path:
 class AuthManager:
     def __init__(self, origin: str, timeout: float = 120):
         self.origin = normalize_origin(origin)
-        self.timeout = float(timeout)
-        if not math.isfinite(self.timeout) or self.timeout <= 0:
-            raise ValueError("QueryPie timeout must be a finite positive number.")
+        self.timeout = timeout
 
     def ensure_authenticated(self, rejected_cookies: httpx.Cookies | None = None) -> httpx.Cookies:
         with _LOCKS_GUARD:

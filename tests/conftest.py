@@ -45,11 +45,9 @@ def forbid_real_cli(monkeypatch):
 
 @pytest.fixture
 def fake_server(tmp_path, monkeypatch):
-    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
-    from sqlit_provider_querypie import auth, session_cache
+    from sqlit_provider_querypie import auth
 
     monkeypatch.setattr(auth, "CONFIG_DIR", tmp_path / "sqlit")
-    monkeypatch.setattr(session_cache, "CONFIG_DIR", tmp_path / "sqlit")
     return FakeServer().install(monkeypatch.setattr)
 
 

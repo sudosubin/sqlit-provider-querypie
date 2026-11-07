@@ -132,7 +132,6 @@ class FakeServer:
                     state.default_database,
                     f"instance-{session}",
                     3 if engine == "postgresql" else 1,
-                    name,
                 )
 
             def change_database(self, instance_uuid, db):

@@ -84,7 +84,6 @@ def test_stock_console_script_autoload_and_execution(
     env = dict(
         os.environ,
         SQLIT_CONFIG_DIR=str(tmp_path / "config"),
-        XDG_CACHE_HOME=str(tmp_path / "cache"),
         PYTHONPATH=str(injected),
     )
 
@@ -130,8 +129,10 @@ def test_stock_console_script_autoload_and_execution(
             ).stdout
         )
         assert result == [{"sql": sql, "database": "other_db", "nullable": None}]
-    assert len([call for call in calls() if call["event"] == "open"]) == 1
-    assert list((tmp_path / "config" / "querypie" / "sessions").glob("*.json"))
+    opened = [call for call in calls() if call["event"] == "open"]
+    assert len(opened) == 2
+    assert opened[0]["window_id"] != opened[1]["window_id"]
+    assert not (tmp_path / "config" / "querypie" / "sessions").exists()
     assert "3" in run("query", "-c", "example", "-q", "UPDATE items SET value = 'ok'").stdout
     before = len([call for call in calls() if call["event"] == "query"])
     error = run("query", "-c", "example", "-q", "SELECT 1; SELECT 2", check=False)

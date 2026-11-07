@@ -169,7 +169,8 @@ def test_result_shape_error_is_not_silently_ignored():
     client.close()
 
 
-def test_open_session_preserves_opaque_credentials_and_database_window():
+@pytest.mark.parametrize("lookup", ["main", "uuid:cluster"])
+def test_open_session_preserves_opaque_credentials_and_database_window(lookup):
     client, requests = make_client(
         [
             rpc_response(
@@ -206,7 +207,7 @@ def test_open_session_preserves_opaque_credentials_and_database_window():
             rpc_response(pb.DatabaseChangeResponse()),
         ]
     )
-    opened = client.open_session("main", "postgresql")
+    opened = client.open_session(lookup, "postgresql")
     assert (opened.session, opened.db, opened.instance_uuid, opened.db_type) == (
         "session",
         "default",
@@ -226,6 +227,31 @@ def test_open_session_preserves_opaque_credentials_and_database_window():
         "other",
     )
     assert {request.headers["x-querypie-window-id"] for request in requests} == {"window"}
+    client.close()
+
+
+@pytest.mark.parametrize("lookup", ["mai", "cluster", "uuid:other-cluster"])
+def test_open_session_rejects_partial_names_and_unknown_uuids(lookup):
+    client, requests = make_client(
+        [
+            rpc_response(
+                pb.ClusterGroupsResponse(
+                    roots=[
+                        pb.ClusterGroupNode(
+                            entries=[
+                                pb.EntryWrap(
+                                    item=pb.Item(name="main", uuid="cluster", id=8, db_type=3)
+                                )
+                            ]
+                        )
+                    ]
+                )
+            )
+        ]
+    )
+    with pytest.raises(ValueError, match="was not found"):
+        client.open_session(lookup, "postgresql")
+    assert len(requests) == 1
     client.close()
 
 

@@ -125,10 +125,11 @@ class QueryPieClient:
 
     def open_session(self, name: str, engine: str) -> OpenedSession:
         connections = self.connections()
-        exact = [connection for connection in connections if connection.name == name]
-        matches = exact or [c for c in connections if name.lower() in c.name.lower()]
-        if engine:
-            matches = [connection for connection in matches if connection.engine == engine.lower()]
+        if name.startswith("uuid:"):
+            matches = [c for c in connections if c.cluster_uuid == name[5:]]
+        else:
+            matches = [c for c in connections if c.name == name]
+        matches = [c for c in matches if c.engine == engine]
         if not matches:
             raise ValueError(f"QueryPie connection {name!r} was not found")
         if len(matches) != 1:

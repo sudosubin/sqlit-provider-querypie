@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from contextlib import contextmanager
 from threading import RLock
 from uuid import uuid4
 
@@ -80,30 +81,28 @@ class QueryPieConnection:
             self._recover(error)
             return operation()
 
-    def _in_database(self, database, operation):
+    @contextmanager
+    def _in_database(self, database):
         with self._lock:
             if self._closed:
                 raise RuntimeError("QueryPie connection is closed")
             if database and database != self.database:
-                # A different database must not mutate this window's active session.
-                other = QueryPieConnection(
-                    self.config.with_endpoint(database=database), self.engine
+                raise ValueError(
+                    "QueryPie cannot inspect another database on this connection; "
+                    "switch the sqlit connection first."
                 )
-                try:
-                    return operation(other)
-                finally:
-                    other.close()
-            return operation(self)
+            yield
 
     def query(self, sql, limit, database=None):
-        def run(connection):
+        with self._in_database(database):
+
             def execute():
-                return connection.client.query(
-                    connection.session.session,
-                    connection.database,
+                return self.client.query(
+                    self.session.session,
+                    self.database,
                     sql,
                     limit,
-                    connection.session.db_type,
+                    self.session.db_type,
                 )
 
             try:
@@ -116,50 +115,30 @@ class QueryPieConnection:
                     or not (error.cause.is_auth_expired or error.cause.is_session_not_found)
                 ):
                     raise
-                connection._recover(error.cause)
+                self._recover(error.cause)
                 return execute()
 
-        return self._in_database(database, run)
-
     def get_databases(self):
-        return self._in_database(
-            None,
-            lambda connection: connection._read(
-                lambda: connection.client.get_databases(
-                    connection.session.session, connection.database
-                )
-            ),
-        )
+        with self._in_database(None):
+            return self._read(
+                lambda: self.client.get_databases(self.session.session, self.database)
+            )
 
     def get_schemas(self, database=None):
-        return self._in_database(
-            database,
-            lambda connection: connection._read(
-                lambda: connection.client.get_schemas(
-                    connection.session.session, connection.database
-                )
-            ),
-        )
+        with self._in_database(database):
+            return self._read(lambda: self.client.get_schemas(self.session.session, self.database))
 
     def get_tables(self, database=None, schema=""):
-        return self._in_database(
-            database,
-            lambda connection: connection._read(
-                lambda: connection.client.get_tables(
-                    connection.session.session, connection.database, schema
-                )
-            ),
-        )
+        with self._in_database(database):
+            return self._read(
+                lambda: self.client.get_tables(self.session.session, self.database, schema)
+            )
 
     def get_table_structure(self, table, database=None):
-        return self._in_database(
-            database,
-            lambda connection: connection._read(
-                lambda: connection.client.get_table_structure(
-                    connection.session.session, connection.database, table
-                )
-            ),
-        )
+        with self._in_database(database):
+            return self._read(
+                lambda: self.client.get_table_structure(self.session.session, self.database, table)
+            )
 
     def close(self):
         with self._lock:

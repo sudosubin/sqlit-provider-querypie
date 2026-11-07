@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+from sqlit.domains.connections.app.session import ConnectionSession
 from sqlit.domains.connections.domain.config import TunnelConfig
 from sqlit.domains.connections.domain.passwords import needs_db_password
 from sqlit.domains.connections.providers.catalog import get_provider
@@ -44,7 +45,8 @@ def test_results_and_catalogs(provider, config_factory, fake_server):
     )
     assert adapter.get_tables(connection) == expected
     schema = "audit" if adapter.engine == "postgresql" else ""
-    columns = adapter.get_columns(connection, 'item"`name', "other_db", schema)
+    other = adapter.connect(provider.apply_database_override(config, "other_db"))
+    columns = adapter.get_columns(other, 'item"`name', None, schema)
     assert [(column.name, column.data_type, column.is_primary_key) for column in columns] == [
         ("id", "bigint", False),
         ("value", "text", False),
@@ -53,6 +55,7 @@ def test_results_and_catalogs(provider, config_factory, fake_server):
     structure = [call for call in fake_server.calls if call["event"] == "structure"][-1]
     assert structure["database"] == "other_db"
     assert structure["table"] == ('audit.item"`name' if schema else 'item"`name')
+    other.close()
     connection.close()
     with pytest.raises(RuntimeError, match="closed"):
         adapter.execute_query(connection, "SELECT 1")
@@ -116,7 +119,9 @@ def test_database_override_and_connections_do_not_share_session(config_factory, 
     adapter.execute_query(second, "SELECT 2")
     assert [call["database"] for call in fake_server.queries()] == ["example_db", "other_db"]
     assert len({call["session"] for call in fake_server.queries()}) == 2
-    adapter.get_columns(first, "items", "other_db", "audit")
+    with pytest.raises(ValueError, match="switch the sqlit connection"):
+        adapter.get_columns(first, "items", "other_db", "audit")
+    adapter.get_columns(second, "items", None, "audit")
     adapter.execute_query(first, "SELECT 3")
     assert fake_server.queries()[-1]["database"] == "example_db"
     first.close()
@@ -125,6 +130,23 @@ def test_database_override_and_connections_do_not_share_session(config_factory, 
     assert len([call for call in fake_server.calls if call["event"] == "close"]) == closed
     assert adapter.execute_query(second, "SELECT 4")[1] == [("SELECT 4", "other_db", None)]
     second.close()
+
+
+def test_sqlit_switch_database_reopens_querypie_connection(config_factory, fake_server):
+    with ConnectionSession.create(config_factory()) as session:
+        first = session.connection
+        session.switch_database("other_db")
+        assert first.client.closed
+        assert session.connection is not first
+        assert session.config.tcp_endpoint.database == "other_db"
+        assert session.provider.connection_factory.execute_query(session.connection, "SELECT 1")[
+            1
+        ] == [("SELECT 1", "other_db", None)]
+        session.provider.connection_factory.get_columns(session.connection, "items", None, "audit")
+        assert [call["database"] for call in fake_server.queries()] == ["other_db"]
+        assert [call["database"] for call in fake_server.calls if call["event"] == "structure"] == [
+            "other_db"
+        ]
 
 
 def test_postgresql_schema_filter_and_default_cap(config_factory, fake_server):

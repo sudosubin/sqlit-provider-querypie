@@ -181,29 +181,27 @@ class QueryPieClient:
             pb.DatabaseChangeResponse,
         )
 
-    def get_databases(self, session: str, db: str) -> list[str]:
-        response = self._unary(
-            "engine.dictionary.database.DatabaseDictionaryService/getDatabases",
-            pb.GetDatabasesRequest(session=session, db=db),
-            pb.NameListResponse,
-        )
+    def _names(self, method: str, request: Message) -> list[str]:
+        response = self._unary(f"engine.dictionary.{method}", request, pb.NameListResponse)
         return list(response.names)
+
+    def get_databases(self, session: str, db: str) -> list[str]:
+        return self._names(
+            "database.DatabaseDictionaryService/getDatabases",
+            pb.GetDatabasesRequest(session=session, db=db),
+        )
 
     def get_schemas(self, session: str, db: str) -> list[str]:
-        response = self._unary(
-            "engine.dictionary.database.DatabaseDictionaryService/getSchemas",
+        return self._names(
+            "database.DatabaseDictionaryService/getSchemas",
             pb.GetSchemasRequest(session=session, db=db),
-            pb.NameListResponse,
         )
-        return list(response.names)
 
     def get_tables(self, session: str, db: str, schema: str = "") -> list[str]:
-        response = self._unary(
-            "engine.dictionary.table.TableDictionaryService/getTables",
+        return self._names(
+            "table.TableDictionaryService/getTables",
             pb.GetTablesRequest(session=session, db=db, schema=schema, flag=1),
-            pb.NameListResponse,
         )
-        return list(response.names)
 
     def get_table_structure(self, session: str, db: str, table: str) -> TableStructure:
         response = self._unary(

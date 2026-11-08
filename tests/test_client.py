@@ -5,9 +5,10 @@ import httpx
 import msgpack
 import pytest
 
-from sqlit_provider_querypie.client import ColumnInfo, QueryError, QueryPieClient
+from sqlit_provider_querypie.client import QueryError, QueryPieClient
 from sqlit_provider_querypie.grpcweb import GrpcError, ProtocolError, decode_frames
 from sqlit_provider_querypie.proto import querypie_pb2 as pb
+from sqlit_provider_querypie.results import ColumnInfo
 
 
 def rpc_response(*messages, code="0", message="", headers=None):
@@ -300,7 +301,6 @@ def test_catalog_requests_preserve_database_schema_and_table_names():
             rpc_response(pb.NameListResponse(names=["db", "other"])),
             rpc_response(pb.NameListResponse(names=["public", "audit"])),
             rpc_response(pb.NameListResponse(names=["items"])),
-            rpc_response(pb.ScriptResponse(script="CREATE TABLE items(id int)")),
             rpc_response(
                 pb.StructureResponse(
                     data_table=pb.DictionaryDataTable(
@@ -314,7 +314,6 @@ def test_catalog_requests_preserve_database_schema_and_table_names():
     assert client.get_databases("session", "db") == ["db", "other"]
     assert client.get_schemas("session", "db") == ["public", "audit"]
     assert client.get_tables("session", "db", "audit") == ["items"]
-    assert client.get_table_script("session", "db", "audit.items").startswith("CREATE TABLE")
     structure = client.get_table_structure("session", "db", "audit.items")
     assert structure.headers == ["ColumnName", "DataType"]
     assert structure.rows == [["id", "int"]]
@@ -324,7 +323,7 @@ def test_catalog_requests_preserve_database_schema_and_table_names():
         "db",
         "audit",
     )
-    assert request_message(requests[4], pb.GetTableScriptRequest).table == "audit.items"
+    assert request_message(requests[3], pb.GetTableScriptRequest).table == "audit.items"
     client.close()
 
 
@@ -346,13 +345,4 @@ def test_parse_unknown_fields_are_forwarded_to_execute():
         .parsed_sql.SerializeToString()
         .endswith(unknown)
     )
-    client.close()
-
-
-@pytest.mark.parametrize("limit", [0, -1, True, 2**31])
-def test_invalid_row_limit_is_rejected_before_rpc(limit):
-    client, requests = make_client([])
-    with pytest.raises(ValueError, match="row limit"):
-        client.query("session", "db", "SELECT 1", limit, 3)
-    assert requests == []
     client.close()

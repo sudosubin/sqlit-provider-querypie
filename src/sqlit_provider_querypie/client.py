@@ -12,16 +12,7 @@ from google.protobuf.message import DecodeError, Message
 
 from .grpcweb import GrpcError, GrpcWebTransport, ProtocolError
 from .proto import querypie_pb2 as pb
-from .results import ColumnInfo, QueryResult, data_table_result, execution_result
-
-__all__ = [
-    "ColumnInfo",
-    "Connection",
-    "OpenedSession",
-    "QueryError",
-    "QueryPieClient",
-    "QueryResult",
-]
+from .results import QueryResult, data_table_result, execution_result
 
 _ZERO_UUID = "00000000-0000-0000-0000-000000000000"
 _MAX_ROWS = 2**31 - 1
@@ -38,7 +29,7 @@ class Connection:
 
     @property
     def engine(self) -> str:
-        return {1: "mysql", 3: "postgresql", 13: "mongodb"}.get(self.db_type, "unknown")
+        return {1: "mysql", 3: "postgresql"}.get(self.db_type, "unknown")
 
 
 @dataclass(frozen=True)
@@ -56,10 +47,9 @@ class TableStructure:
 
 
 class QueryError(RuntimeError):
-    def __init__(self, phase: str, cause: Exception, handle: str = ""):
+    def __init__(self, phase: str, cause: Exception):
         self.phase = phase
         self.cause = cause
-        self.handle = handle
         message = f"QueryPie {phase} failed: {cause}"
         if phase in ("execute", "fetch"):
             message += ". The SQL may have executed; check its outcome before retrying."
@@ -215,13 +205,6 @@ class QueryPieClient:
         )
         return list(response.names)
 
-    def get_table_script(self, session: str, db: str, table: str) -> str:
-        return self._unary(
-            "engine.dictionary.table.TableDictionaryService/getTableScript",
-            pb.GetTableScriptRequest(session=session, db=db, table=table, flag=1),
-            pb.ScriptResponse,
-        ).script
-
     def get_table_structure(self, session: str, db: str, table: str) -> TableStructure:
         response = self._unary(
             "engine.dictionary.table.TableDictionaryService/getTableStructure",
@@ -236,9 +219,6 @@ class QueryPieClient:
         )
 
     def query(self, session: str, db: str, sql: str, limit: int, dialect: int) -> QueryResult:
-        if type(limit) is not int or not 1 <= limit <= _MAX_ROWS:
-            raise ValueError("QueryPie row limit must be an integer between 1 and 2147483647")
-        handle = ""
         phase = "parse"
         try:
             parsed = self._unary(
@@ -295,4 +275,4 @@ class QueryPieClient:
                 result.truncated = True
             return result
         except Exception as error:
-            raise QueryError(phase, error, handle) from error
+            raise QueryError(phase, error) from error

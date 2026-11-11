@@ -60,7 +60,7 @@ def boundary(monkeypatch, tmp_path):
         def close(self):
             pass
 
-    def login(origin, timeout):
+    def login(origin):
         state.logins += 1
         return cookies()
 
@@ -133,7 +133,7 @@ def test_concurrent_connects_share_one_login(boundary, monkeypatch):
     entered = threading.Event()
     release = threading.Event()
 
-    def login(origin, timeout):
+    def login(origin):
         boundary.logins += 1
         entered.set()
         assert release.wait(3)
@@ -151,7 +151,7 @@ def test_concurrent_connects_share_one_login(boundary, monkeypatch):
 
 
 def test_cancelled_login_does_not_reopen_for_sqlit_retry(boundary, monkeypatch):
-    def login(origin, timeout):
+    def login(origin):
         boundary.logins += 1
         raise auth.LoginCancelled("cancelled")
 

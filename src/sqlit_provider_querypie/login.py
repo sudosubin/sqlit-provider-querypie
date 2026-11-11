@@ -20,7 +20,6 @@ import httpx
 from .auth import (
     AuthError,
     LoginCancelled,
-    LoginTimedOut,
     _cookie_records,
     _cookies_from_records,
     _has_cookie,
@@ -32,8 +31,9 @@ _REFRESH_PATH = "/engine-grpc/api.user.AccountService/RefreshToken"
 _HELPER = "from sqlit_provider_querypie.login import _run_helper; _run_helper()"
 
 
-def login(origin: str, timeout: float | None = None) -> httpx.Cookies:
-    request = json.dumps({"origin": normalize_origin(origin), "timeout": timeout})
+def login(origin: str) -> httpx.Cookies:
+    """Block until the login window succeeds or is closed; SSO/MFA has no deadline."""
+    request = json.dumps({"origin": normalize_origin(origin)})
     # Launchers can populate sys.path without exporting it to child interpreters.
     environment = dict(os.environ)
     environment["PYTHONPATH"] = os.pathsep.join(
@@ -51,15 +51,9 @@ def login(origin: str, timeout: float | None = None) -> httpx.Cookies:
             start_new_session=os.name == "posix",
         ) as process:
             try:
-                output, _ = process.communicate(
-                    request, timeout=timeout + 5 if timeout is not None else None
-                )
-            except BaseException as error:
+                output, _ = process.communicate(request)
+            except BaseException:
                 _stop_process(process)
-                if isinstance(error, subprocess.TimeoutExpired):
-                    raise LoginTimedOut(
-                        "QueryPie login timed out. Reconnect to open the login window again."
-                    ) from None
                 raise
     except OSError:
         raise AuthError(
@@ -75,10 +69,6 @@ def login(origin: str, timeout: float | None = None) -> httpx.Cookies:
             return _cookies_from_records(result["cookies"], origin)
         if status == "cancelled":
             raise LoginCancelled("QueryPie login was cancelled. Reconnect to try again.")
-        if status == "timeout":
-            raise LoginTimedOut(
-                "QueryPie login timed out. Reconnect to open the login window again."
-            )
         messages = {
             "dependency": "QueryPie login needs pywebview and a working native WebView runtime. Install the project's login dependencies and reconnect.",
             "failed": "QueryPie login could not complete. Check the login page and native WebView runtime, then reconnect.",
@@ -106,16 +96,11 @@ def _run_helper() -> None:
     try:
         request = json.loads(sys.stdin.read())
         origin = normalize_origin(request["origin"])
-        timeout = request["timeout"]
-        if timeout is not None:
-            timeout = float(timeout)
         with contextlib.redirect_stdout(sys.stderr):
-            cookies = _run_window(origin, timeout)
+            cookies = _run_window(origin)
         result = {"status": "ok", "cookies": _cookie_records(cookies)}
     except LoginCancelled:
         result = {"status": "cancelled"}
-    except TimeoutError:
-        result = {"status": "timeout"}
     except ImportError:
         result = {"status": "dependency"}
     except Exception:
@@ -282,7 +267,7 @@ def _configure_native_window(window) -> None:
         native.setWindowFlag(gui.QtCore.Qt.Tool, True)
 
 
-def _run_window(origin: str, timeout: float | None, validate=None) -> httpx.Cookies:
+def _run_window(origin: str, validate=None) -> httpx.Cookies:
     """Own the native main thread; optional validator supports synthetic native smoke tests."""
     import webview
 
@@ -295,9 +280,7 @@ def _run_window(origin: str, timeout: float | None, validate=None) -> httpx.Cook
     if validate is None:
 
         def validate(cookies):
-            client = QueryPieClient(
-                origin, cookies=cookies, window_id=uuid4().hex, timeout=min(timeout or 10, 10)
-            )
+            client = QueryPieClient(origin, cookies=cookies, window_id=uuid4().hex, timeout=10)
             try:
                 client.connections()
                 return client.cookies
@@ -320,12 +303,7 @@ def _run_window(origin: str, timeout: float | None, validate=None) -> httpx.Cook
     window.events.closed += stopped.set
 
     def poll():
-        deadline = time.monotonic() + timeout if timeout is not None else None
         while not stopped.is_set():
-            if deadline is not None and time.monotonic() >= deadline:
-                failure.append(TimeoutError())
-                window.destroy()
-                return
             if not window.events.loaded.is_set():
                 stopped.wait(0.1)
                 continue

@@ -52,10 +52,6 @@ class LoginCancelled(AuthError):
     pass
 
 
-class LoginTimedOut(AuthError):
-    pass
-
-
 def normalize_origin(value: str) -> str:
     if not isinstance(value, str) or not value or any(c.isspace() for c in value):
         raise ValueError("QueryPie requires an HTTPS hostname with an optional port.")
@@ -165,10 +161,10 @@ class _CredentialStore:
             ) from None
 
 
-def _login(origin: str, timeout: float) -> httpx.Cookies:
+def _login(origin: str) -> httpx.Cookies:
     from .login import login
 
-    return login(origin, timeout)
+    return login(origin)
 
 
 def _lock_path(origin: str) -> Path:
@@ -239,7 +235,7 @@ class AuthManager:
             finally:
                 client.close()
         try:
-            cookies = _login(self.origin, None)
+            cookies = _login(self.origin)
         except AuthError as error:
             failed.write_text("cancelled" if isinstance(error, LoginCancelled) else "failed")
             raise

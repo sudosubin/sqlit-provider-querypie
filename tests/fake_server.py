@@ -72,7 +72,7 @@ class FakeServer:
                     data[self.origin] = auth._cookie_records(cookies)
                     cache.write_text(json.dumps(data))
 
-        def login(origin, timeout):
+        def login(origin):
             state.record("login", origin=origin)
             if state.mode == "cancelled":
                 raise auth.LoginCancelled("Login cancelled")

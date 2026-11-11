@@ -238,7 +238,7 @@ def test_login_window_uses_querypie_cli_window_options(monkeypatch):
     )
     monkeypatch.setattr(login, "_isolate_cocoa_store", lambda: None)
     with pytest.raises(auth.LoginCancelled):
-        login._run_window(ORIGIN, 1, validate=lambda cookies: cookies)
+        login._run_window(ORIGIN, validate=lambda cookies: cookies)
 
 
 def test_login_retries_transient_validation_without_default_deadline(monkeypatch):
@@ -277,7 +277,7 @@ def test_login_retries_transient_validation_without_default_deadline(monkeypatch
             create_window=lambda *args, **kwargs: window, start=lambda poll, **kwargs: poll()
         ),
     )
-    assert login._run_window(ORIGIN, None, validate=validate).get("qp_access_token") == "valid"
+    assert login._run_window(ORIGIN, validate=validate).get("qp_access_token") == "valid"
     assert len(attempts) == 2
 
 
@@ -309,7 +309,7 @@ def test_gtk_queries_refresh_url_without_navigating():
     assert calls == [ORIGIN + login._REFRESH_PATH]
 
 
-def _process(monkeypatch, *, result=None, timeout=False):
+def _process(monkeypatch, *, result=None):
     calls = SimpleNamespace(args=None, request=None, killed=False)
 
     class Process:
@@ -326,17 +326,14 @@ def _process(monkeypatch, *, result=None, timeout=False):
         def __exit__(self, *args):
             pass
 
-        def communicate(self, request=None, timeout=None):
+        def communicate(self, request=None):
             if request is not None:
                 calls.request = json.loads(request)
-                if calls.timeout:
-                    raise subprocess.TimeoutExpired(calls.args, timeout)
             return "native log\n" + login._RESULT + json.dumps(result) + "\n", "private diagnostics"
 
         def kill(self):
             calls.killed = True
 
-    calls.timeout = timeout
     monkeypatch.setattr(login.subprocess, "Popen", Process)
     monkeypatch.setattr(
         login.os, "killpg", lambda *args: setattr(calls, "killed", True), raising=False
@@ -349,10 +346,10 @@ def test_private_helper_has_fixed_code_and_pipe_only_result(monkeypatch):
         [SimpleCookie("qp_access_token=secret; Domain=example.invalid")], ORIGIN
     )
     calls = _process(monkeypatch, result={"status": "ok", "cookies": auth._cookie_records(jar)})
-    assert login.login(ORIGIN, 30).get("qp_access_token") == "secret"
+    assert login.login(ORIGIN).get("qp_access_token") == "secret"
     assert calls.args == [login.sys.executable, "-c", login._HELPER]
     assert ORIGIN not in " ".join(calls.args)
-    assert calls.request == {"origin": ORIGIN, "timeout": 30}
+    assert calls.request == {"origin": ORIGIN}
 
 
 def test_private_helper_inherits_programmatically_added_import_paths(tmp_path):
@@ -379,7 +376,7 @@ if sys.platform == 'darwin':
     import WebKit
     import AppKit
 
-def synthetic_window(origin, timeout):
+def synthetic_window(origin):
     cookies = httpx.Cookies()
     cookies.set('qp_access_token', 'synthetic', domain='example.invalid')
     return cookies
@@ -387,7 +384,7 @@ def synthetic_window(origin, timeout):
 login._run_window = synthetic_window
 login._run_helper()
 '''
-cookies = login.login('https://example.invalid', 10)
+cookies = login.login('https://example.invalid')
 assert cookies.get('qp_access_token') == 'synthetic'
 assert 'PYTHONPATH' not in os.environ
 print('helper-import-path-ok')
@@ -411,14 +408,7 @@ print('helper-import-path-ok')
 def test_private_helper_cancellation_is_typed(monkeypatch):
     _process(monkeypatch, result={"status": "cancelled"})
     with pytest.raises(auth.LoginCancelled):
-        login.login(ORIGIN, 30)
-
-
-def test_private_helper_timeout_kills_child(monkeypatch):
-    calls = _process(monkeypatch, result={}, timeout=True)
-    with pytest.raises(auth.AuthError, match="timed out"):
-        login.login(ORIGIN, 0.1)
-    assert calls.killed
+        login.login(ORIGIN)
 
 
 def test_private_helper_keyboard_interrupt_kills_child(monkeypatch):
@@ -426,14 +416,14 @@ def test_private_helper_keyboard_interrupt_kills_child(monkeypatch):
     process_class = login.subprocess.Popen
     original = process_class.communicate
 
-    def interrupted(self, request=None, timeout=None):
+    def interrupted(self, request=None):
         if request is not None:
             raise KeyboardInterrupt()
         return original(self)
 
     monkeypatch.setattr(process_class, "communicate", interrupted)
     with pytest.raises(KeyboardInterrupt):
-        login.login(ORIGIN, 30)
+        login.login(ORIGIN)
     assert calls.killed
 
 
@@ -496,7 +486,7 @@ def validate(cookies):
     assert refresh.path == _REFRESH_PATH
     assert refresh.get_nonstandard_attr('HttpOnly')
 
-_run_window(sys.argv[1], 12, validate=validate)
+_run_window(sys.argv[1], validate=validate)
 print('native-cookie-smoke-ok')
 """
     try:

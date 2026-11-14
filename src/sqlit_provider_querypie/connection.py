@@ -51,6 +51,8 @@ class QueryPieConnection:
             self.client.change_database(opened.instance_uuid, database)
         self.session = opened
         self.database = database
+        self.auth.save_updated_cookies(self._cookies, self.client.cookies)
+        self._cookies = self.client.cookies
 
     def _recover(self, error):
         if error.is_auth_expired:

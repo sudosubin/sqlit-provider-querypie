@@ -6,6 +6,7 @@ import hashlib
 import json
 import threading
 import time
+from contextlib import contextmanager
 from http.cookiejar import Cookie
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -179,15 +180,26 @@ class AuthManager:
         self.timeout = timeout
 
     def ensure_authenticated(self, rejected_cookies: httpx.Cookies | None = None) -> httpx.Cookies:
+        with self._locked() as path:
+            return self._ensure_locked(path.with_suffix(".failed"), rejected_cookies)
+
+    @contextmanager
+    def _locked(self):
         with _LOCKS_GUARD:
             thread_lock = _LOCKS.setdefault(self.origin, threading.RLock())
         path = _lock_path(self.origin)
-        thread_lock.acquire()
-        try:
-            with FileLock(str(path), timeout=-1, mode=0o600):
-                return self._ensure_locked(path.with_suffix(".failed"), rejected_cookies)
-        finally:
-            thread_lock.release()
+        with thread_lock, FileLock(str(path), timeout=-1, mode=0o600):
+            yield path
+
+    def save_updated_cookies(self, previous: httpx.Cookies, updated: httpx.Cookies) -> None:
+        """Persist response cookies without overwriting another worker's newer credentials."""
+        before = _cookie_records(previous)
+        if before == _cookie_records(updated):
+            return
+        with self._locked():
+            store = _CredentialStore(self.origin)
+            if _cookie_records(store.load()) == before:
+                store.save(updated)
 
     def _ensure_locked(self, failed: Path, rejected: httpx.Cookies | None) -> httpx.Cookies:
         # Briefly share cancellation with sqlit's concurrent connect/catalog workers.

@@ -127,6 +127,15 @@ def test_other_worker_updated_rejected_credentials(boundary):
     auth.AuthManager(ORIGIN).ensure_authenticated(rejected_cookies=cookies(access="expired"))
     assert boundary.refreshes == 0
     assert boundary.logins == 0
+    assert boundary.checks == 1
+
+
+def test_response_cookies_do_not_overwrite_newer_worker_credentials(boundary):
+    previous = cookies(access="old")
+    boundary.cookies = cookies(access="new")
+    auth.AuthManager(ORIGIN).save_updated_cookies(previous, cookies(access="rotated"))
+    assert boundary.cookies.get("qp_access_token") == "new"
+    assert boundary.saved == 0
 
 
 def test_concurrent_connects_share_one_login(boundary, monkeypatch):

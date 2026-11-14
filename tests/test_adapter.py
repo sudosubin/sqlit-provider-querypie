@@ -62,14 +62,39 @@ def test_results_and_catalogs(provider, config_factory, fake_server):
 
 
 def test_first_connect_logs_in_and_warm_connect_reuses_auth(config_factory, fake_server):
-    adapter = get_provider("querypie_postgresql").connection_factory
+    provider = get_provider("querypie_postgresql")
+    adapter = provider.connection_factory
     config = config_factory()
-    adapter.normalize_config(config)
-    adapter.validate_config(config)
+    provider.config_validator.validate(config)
     assert fake_server.calls == []
     first = adapter.connect(config)
     second = adapter.connect(config)
     assert len([call for call in fake_server.calls if call["event"] == "login"]) == 1
+    assert len([call for call in fake_server.calls if call["event"] == "connections"]) == 2
+    first.close()
+    second.close()
+
+
+def test_rejected_stored_token_refreshes_before_session_open(config_factory, fake_server, adapter):
+    fake_server.credentials["https://example.invalid:8443"] = fake_server.cookies("expired")
+    fake_server.mode = "refresh"
+    connection = adapter.connect(config_factory())
+    assert len([call for call in fake_server.calls if call["event"] == "refresh"]) == 1
+    assert len([call for call in fake_server.calls if call["event"] == "login"]) == 0
+    assert len([call for call in fake_server.calls if call["event"] == "open"]) == 1
+    assert len([call for call in fake_server.calls if call["event"] == "connections"]) == 3
+    assert adapter.execute_query(connection, "SELECT 1")[1] == [("SELECT 1", "example_db", None)]
+    assert len(fake_server.queries()) == 1
+    connection.close()
+
+
+def test_session_open_persists_rotated_cookie(config_factory, fake_server, adapter):
+    fake_server.mode = "rotate_on_open"
+    first = adapter.connect(config_factory())
+    assert fake_server.credentials[first.origin].get("qp_access_token") == "rotated-access-token"
+    second = adapter.connect(config_factory())
+    assert len([call for call in fake_server.calls if call["event"] == "login"]) == 1
+    assert len([call for call in fake_server.calls if call["event"] == "connections"]) == 2
     first.close()
     second.close()
 

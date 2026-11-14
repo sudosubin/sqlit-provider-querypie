@@ -94,8 +94,10 @@ class FakeServer:
 
             def connections(self):
                 state.record("connections", origin=self.origin)
-                if self.cookies.get("qp_access_token") != "valid":
+                if self.cookies.get("qp_access_token") not in {"valid", "rotated-access-token"}:
                     raise GrpcError("16", "Session expired")
+                if state.mode == "rotate_on_open":
+                    self.cookies = state.cookies("rotated-access-token")
                 return [
                     SimpleNamespace(
                         name="Example [main] 'quoted'",
@@ -118,6 +120,7 @@ class FakeServer:
                 raise GrpcError("16", "Refresh token expired")
 
             def open_session(self, name, engine):
+                self.connections()
                 if state.mode == "denied":
                     raise RuntimeError("privilege has deactivated")
                 with state._lock:

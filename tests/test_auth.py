@@ -92,17 +92,11 @@ def test_origin_canonicalizes_port_and_case():
     assert auth.normalize_origin("[::1]:8443") == "https://[::1]:8443"
 
 
-def test_first_connect_logs_in_and_next_connect_reuses_credentials(boundary):
-    manager = auth.AuthManager(ORIGIN)
-    assert manager.ensure_authenticated().get("qp_access_token") == "valid"
-    manager.ensure_authenticated()
-    assert boundary.logins == 1
-    assert boundary.checks == 1
-
-
 def test_expired_access_refreshes_and_persists_rotation(boundary):
     boundary.cookies = cookies(access="expired")
-    result = auth.AuthManager(ORIGIN).ensure_authenticated()
+    result = auth.AuthManager(ORIGIN).ensure_authenticated(
+        rejected_cookies=cookies(access="expired")
+    )
     assert result.get("qp_refresh_token") == "rotated"
     assert boundary.cookies.get("qp_refresh_token") == "rotated"
     assert boundary.logins == 0
@@ -111,7 +105,7 @@ def test_expired_access_refreshes_and_persists_rotation(boundary):
 
 def test_expired_refresh_opens_login(boundary):
     boundary.cookies = cookies(access="expired", refresh="expired")
-    auth.AuthManager(ORIGIN).ensure_authenticated()
+    auth.AuthManager(ORIGIN).ensure_authenticated(rejected_cookies=cookies(access="expired"))
     assert boundary.logins == 1
 
 
@@ -179,7 +173,7 @@ def test_network_error_does_not_start_interactive_login(boundary, monkeypatch):
 
     monkeypatch.setattr(auth.QueryPieClient, "connections", fail)
     with pytest.raises(httpx.ConnectError):
-        auth.AuthManager(ORIGIN).ensure_authenticated()
+        auth.AuthManager(ORIGIN).ensure_authenticated(rejected_cookies=cookies(access="expired"))
     assert boundary.logins == 0
 
 
@@ -193,7 +187,7 @@ def test_rotation_is_saved_before_post_refresh_network_failure(boundary, monkeyp
 
     monkeypatch.setattr(auth.QueryPieClient, "connections", check)
     with pytest.raises(httpx.ConnectError):
-        auth.AuthManager(ORIGIN).ensure_authenticated()
+        auth.AuthManager(ORIGIN).ensure_authenticated(rejected_cookies=cookies(access="expired"))
     assert boundary.cookies.get("qp_refresh_token") == "rotated"
     assert boundary.logins == 0
 

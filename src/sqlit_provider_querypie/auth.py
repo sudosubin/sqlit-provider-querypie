@@ -180,6 +180,11 @@ class AuthManager:
         self.timeout = timeout
 
     def ensure_authenticated(self, rejected_cookies: httpx.Cookies | None = None) -> httpx.Cookies:
+        if rejected_cookies is None:
+            cookies = _CredentialStore(self.origin).load()
+            if _has_cookie(cookies, "qp_access_token"):
+                return cookies
+            rejected_cookies = cookies
         with self._locked() as path:
             return self._ensure_locked(path.with_suffix(".failed"), rejected_cookies)
 
@@ -222,7 +227,6 @@ class AuthManager:
                 self.origin, cookies=cookies, window_id=uuid4().hex, timeout=self.timeout
             )
             try:
-                # A concurrent worker may already have replaced the rejected token.
                 if rejected is None or _cookie_records(cookies) != _cookie_records(rejected):
                     try:
                         client.connections()

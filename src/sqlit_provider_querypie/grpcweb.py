@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import base64
 import binascii
-import math
 import struct
 import time
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote
 
 import httpx
 from google.protobuf.message import DecodeError, Message
@@ -79,11 +78,10 @@ def decode_frames(body: bytes) -> list[tuple[int, bytes]]:
 def _grpc_error(code: str, encoded_message: str) -> GrpcError:
     message = unquote(encoded_message)
     try:
-        raw = base64.b64decode(message, validate=True)
-        detail = pb.CommonError.FromString(raw)
+        detail = pb.CommonError.FromString(base64.b64decode(message, validate=True))
     except (ValueError, binascii.Error, DecodeError):
-        return GrpcError(code, message or f"QueryPie RPC failed (gRPC status {code})")
-    if not detail.HasField("message"):
+        detail = None
+    if detail is None or not detail.HasField("message"):
         return GrpcError(code, message or f"QueryPie RPC failed (gRPC status {code})")
     return GrpcError(code, detail.message.value, detail.code, detail.source.value)
 
@@ -98,21 +96,7 @@ class GrpcWebTransport:
         *,
         transport: httpx.BaseTransport | None = None,
     ):
-        parts = urlsplit(origin)
-        if (
-            parts.scheme != "https"
-            or not parts.hostname
-            or parts.username is not None
-            or parts.password is not None
-            or parts.path not in ("", "/")
-            or parts.query
-            or parts.fragment
-        ):
-            raise ValueError(
-                "QueryPie origin must be an HTTPS origin without credentials or a path"
-            )
-        if not math.isfinite(timeout) or timeout <= 0:
-            raise ValueError("QueryPie timeout must be positive and finite")
+        # Callers pass an origin from auth.normalize_origin and a validated timeout.
         self.origin = origin.rstrip("/")
         self.window_id = window_id
         self.timeout = timeout

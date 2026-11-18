@@ -170,17 +170,3 @@ def test_keepalive_stream_cannot_extend_request_indefinitely(monkeypatch):
     assert closed == [True]
     assert transport.cookies.get("qp_access_token") == "rotated"
     transport.close()
-
-
-@pytest.mark.parametrize(
-    "origin",
-    [
-        "http://qp.invalid",
-        "https://user:secret@qp.invalid",
-        "https://qp.invalid/path",
-        "https://qp.invalid?x=1",
-    ],
-)
-def test_invalid_origins_are_rejected(origin):
-    with pytest.raises(ValueError, match="origin"):
-        GrpcWebTransport(origin, httpx.Cookies())

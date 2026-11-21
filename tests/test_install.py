@@ -92,6 +92,14 @@ def test_untested_host_warns_and_still_registers(installed_cli):
     assert "untested with sqlit 9.9.9" in stderr and "disabled" not in stderr
 
 
+def test_failed_install_is_reported_in_one_line_without_changing_sqlit(installed_cli):
+    state, stderr = _reload_autoload(
+        installed_cli, "sys.modules['sqlit_provider_querypie.provider'] = None"
+    )
+    assert state == ["False", "True"]
+    assert "providers disabled" in stderr and len(stderr.splitlines()) == 1
+
+
 def test_stock_cli_round_trip(provider, config_factory, installed_cli, tmp_path):
     config = config_factory(provider.connection_factory.engine)
     injected = tmp_path / "test_injection"

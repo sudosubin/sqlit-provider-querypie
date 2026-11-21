@@ -14,4 +14,8 @@ if Path(sys.argv[0]).name in {"sqlit", "sqlit-tui", ".sqlit-wrapped", "sqlit.exe
             "QueryPie may misbehave.",
             file=sys.stderr,
         )
-    install()
+    try:
+        install()
+    except Exception as error:
+        # A host this shim cannot patch keeps working without QueryPie.
+        print(f"QueryPie providers disabled: {error}", file=sys.stderr)

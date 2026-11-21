@@ -1,4 +1,4 @@
-"""Register providers in memory without changing installed sqlit files."""
+"""Startup compatibility shim; never changes installed sqlit files."""
 
 import sys
 from enum import Enum
@@ -21,6 +21,10 @@ def install() -> None:
         return
 
     from sqlit.domains.connections.domain import config
+    from sqlit.domains.connections.providers.catalog import get_supported_db_types
+
+    # Import everything that can fail on an untested host before changing sqlit's state.
+    from .provider import register_providers
 
     original_type, original_order = config.DatabaseType, config.DATABASE_TYPE_DISPLAY_ORDER
     members = {item.name: item.value for item in original_type}
@@ -37,10 +41,6 @@ def install() -> None:
             if getattr(module, "DATABASE_TYPE_DISPLAY_ORDER", None) is original_order:
                 module.DATABASE_TYPE_DISPLAY_ORDER = order
 
-    from sqlit.domains.connections.providers.catalog import get_supported_db_types
-
     get_supported_db_types()
-    from .provider import register_providers
-
     register_providers()
     _installed = True

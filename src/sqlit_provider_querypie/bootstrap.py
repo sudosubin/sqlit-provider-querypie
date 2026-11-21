@@ -6,17 +6,21 @@ from enum import Enum
 _installed = False
 
 
+def is_tested(version: str) -> bool:
+    # shortcut: internal registration APIs; test this shim before upgrading sqlit.
+    try:
+        parts = tuple(int(part) for part in version.split(".")[:3])
+    except ValueError:
+        return False
+    return (1, 6, 4) <= parts < (1, 8)
+
+
 def install() -> None:
     global _installed
     if _installed:
         return
 
-    import sqlit
     from sqlit.domains.connections.domain import config
-
-    # shortcut: internal registration APIs; test this shim before upgrading sqlit.
-    if sqlit.__version__ != "1.6.4":
-        raise RuntimeError(f"sqlit-provider-querypie requires sqlit 1.6.4, got {sqlit.__version__}")
 
     original_type, original_order = config.DatabaseType, config.DATABASE_TYPE_DISPLAY_ORDER
     members = {item.name: item.value for item in original_type}

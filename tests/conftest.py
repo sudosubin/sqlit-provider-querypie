@@ -141,7 +141,10 @@ def installed_cli(tmp_path_factory):
         f"#!{python}\nfrom {module} import {function}\nraise SystemExit({function}())\n"
     )
     script.chmod(0o755)
+    env = dict(os.environ)
+    env.pop("PYTHONPATH", None)
     return {
         "python": python,
-        "sqlit": Path(os.environ.get("SQLIT_TEST_BIN_DIR", bin_dir)) / "sqlit",
+        "sqlit": script,
+        "env": env,
     }

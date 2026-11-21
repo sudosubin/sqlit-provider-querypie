@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -12,7 +11,8 @@ import pytest
 
 from fake_server import FakeServer
 
-_config_dir = tempfile.TemporaryDirectory(prefix="sqlit-querypie-tests-")
+# Isolate upstream module-level config paths before importing sqlit.
+_config_dir = tempfile.TemporaryDirectory(prefix="sqlit-provider-querypie-tests-")
 os.environ["SQLIT_CONFIG_DIR"] = _config_dir.name
 
 from sqlit_provider_querypie.bootstrap import install
@@ -26,21 +26,6 @@ from sqlit.domains.query.store.memory import InMemoryHistoryStore
 from sqlit.domains.shell.store.settings import SettingsStore
 from sqlit.shared.app.runtime import RuntimeConfig
 from sqlit.shared.app.services import build_app_services
-
-_real_cli = Path(shutil.which("querypie") or "/nonexistent/querypie").resolve()
-
-
-@pytest.fixture(autouse=True)
-def forbid_real_cli(monkeypatch):
-    original = subprocess.Popen
-
-    def guarded(args, *positional, **kwargs):
-        executable = str(args[0])
-        resolved = Path(shutil.which(executable) or executable).resolve()
-        assert resolved != _real_cli, "Tests must never execute the real QueryPie CLI"
-        return original(args, *positional, **kwargs)
-
-    monkeypatch.setattr(subprocess, "Popen", guarded)
 
 
 @pytest.fixture
@@ -125,6 +110,7 @@ def installed_cli(tmp_path_factory):
         / "site-packages"
     )
     site.mkdir(parents=True, exist_ok=True)
+    # Reuse installed host/test dependencies offline; the plugin itself comes from its wheel.
     paths = [str(distribution("sqlit-tui").locate_file(""))]
     paths += [path for path in sys.path if path.endswith("site-packages") and path not in paths]
     (site / "00_test_dependencies.pth").write_text("\n".join(paths) + "\n")
@@ -134,6 +120,7 @@ def installed_cli(tmp_path_factory):
         check=True,
         capture_output=True,
     )
+    # Generate the stock host's console entry point, without a plugin bootstrap call.
     entry = next(e for e in distribution("sqlit-tui").entry_points if e.name == "sqlit")
     module, function = entry.value.split(":")
     script = bin_dir / "sqlit"

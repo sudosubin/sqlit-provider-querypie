@@ -1,5 +1,4 @@
 import json
-import os
 import subprocess
 from pathlib import Path
 
@@ -22,9 +21,9 @@ def test_console_alias_autoload_during_interpreter_startup(name, active, install
         f"assert ('querypie_mysql' in get_supported_db_types()) is {active!r}\n"
         "assert 'sqlit_provider_querypie.login' not in sys.modules\n"
     )
-    env = dict(os.environ)
-    env.pop("PYTHONPATH", None)
-    subprocess.run([str(installed_cli["python"]), str(script)], check=True, env=env)
+    subprocess.run(
+        [str(installed_cli["python"]), str(script)], check=True, env=installed_cli["env"]
+    )
 
 
 def test_bootstrap_is_scoped_guarded_and_idempotent(installed_cli):
@@ -50,12 +49,10 @@ assert state == (config.DatabaseType, config.DATABASE_TYPE_DISPLAY_ORDER)
 assert {'querypie_mysql', 'querypie_postgresql'} <= set(get_supported_db_types())
 assert hashes() == before
 """
-    env = dict(os.environ)
-    env.pop("PYTHONPATH", None)
     subprocess.run(
         [str(installed_cli["python"]), "-c", script],
         check=True,
-        env=env,
+        env=installed_cli["env"],
         cwd=installed_cli["python"].parent,
     )
 
@@ -112,7 +109,7 @@ def test_stock_cli_round_trip(provider, config_factory, installed_cli, tmp_path)
         f"from installed_injection import install\ninstall({str(log)!r})\n"
     )
     env = dict(
-        os.environ,
+        installed_cli["env"],
         SQLIT_CONFIG_DIR=str(tmp_path / "config"),
         PYTHONPATH=str(injected),
     )
@@ -193,6 +190,6 @@ for enum in (DatabaseType, ui_type, form_type):
 from sqlit.domains.shell.app.main import SSMSTUI
 assert SSMSTUI.__module__ == 'sqlit_provider_redis.tui'
 """
-    env = dict(os.environ)
-    env.pop("PYTHONPATH", None)
-    subprocess.run([str(installed_cli["python"]), "-c", script], check=True, env=env)
+    subprocess.run(
+        [str(installed_cli["python"]), "-c", script], check=True, env=installed_cli["env"]
+    )

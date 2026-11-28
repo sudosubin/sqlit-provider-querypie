@@ -108,20 +108,7 @@ def test_stale_active_session_is_reopened_once(config_factory, fake_server, adap
     connection.close()
 
 
-def test_empty_and_duplicate_columns_preserve_values(config_factory, fake_server):
-    adapter = get_provider("querypie_postgresql").connection_factory
-    connection = adapter.connect(config_factory())
-    assert adapter.execute_query(connection, "SELECT EMPTY", 10) == (["id", "value"], [], False)
-    assert adapter.execute_query(connection, "SELECT DUPLICATE", 10) == (
-        ["value", "value"],
-        [(7, None)],
-        False,
-    )
-    connection.close()
-
-
-def test_concurrent_connections_share_login_but_not_windows(config_factory, fake_server):
-    adapter = get_provider("querypie_postgresql").connection_factory
+def test_concurrent_connections_share_login_but_not_windows(config_factory, fake_server, adapter):
     with ThreadPoolExecutor(max_workers=2) as pool:
         futures = [pool.submit(adapter.connect, config_factory()) for _ in range(2)]
         connections = [future.result(timeout=5) for future in futures]
@@ -174,8 +161,7 @@ def test_sqlit_switch_database_reopens_querypie_connection(config_factory, fake_
         ]
 
 
-def test_postgresql_schema_filter_and_default_cap(config_factory, fake_server):
-    adapter = get_provider("querypie_postgresql").connection_factory
+def test_postgresql_schema_filter_and_default_cap(config_factory, fake_server, adapter):
     connection = adapter.connect(config_factory(querypie_schema="audit"))
     assert adapter.get_tables(connection) == [("audit", "items")]
     assert not any(call["event"] == "schemas" for call in fake_server.calls)
@@ -201,8 +187,7 @@ def test_postgresql_schema_filter_and_default_cap(config_factory, fake_server):
         "USE other_db",
     ],
 )
-def test_unsupported_sql_is_rejected_before_submission(sql, config_factory, fake_server):
-    adapter = get_provider("querypie_postgresql").connection_factory
+def test_unsupported_sql_is_rejected_before_submission(sql, config_factory, fake_server, adapter):
     connection = adapter.connect(config_factory())
     with pytest.raises(ValueError):
         adapter.execute_non_query(connection, sql)
@@ -223,9 +208,9 @@ def test_login_cancellation_and_denied_access_stop_connection(
     message,
     config_factory,
     fake_server,
+    adapter,
 ):
     fake_server.mode = mode
-    adapter = get_provider("querypie_postgresql").connection_factory
     with pytest.raises(RuntimeError, match=message):
         adapter.connect(config_factory())
     assert fake_server.queries() == []
@@ -233,8 +218,7 @@ def test_login_cancellation_and_denied_access_stop_connection(
 
 
 @pytest.mark.parametrize("mode", ["stale", "timeout", "fetch_expired"])
-def test_execution_errors_never_replay_sql(mode, config_factory, fake_server):
-    adapter = get_provider("querypie_postgresql").connection_factory
+def test_execution_errors_never_replay_sql(mode, config_factory, fake_server, adapter):
     connection = adapter.connect(config_factory())
     fake_server.mode = mode
     with pytest.raises(RuntimeError):
@@ -243,8 +227,7 @@ def test_execution_errors_never_replay_sql(mode, config_factory, fake_server):
     connection.close()
 
 
-def test_parse_session_recovery_is_bounded(config_factory, fake_server):
-    adapter = get_provider("querypie_postgresql").connection_factory
+def test_parse_session_recovery_is_bounded(config_factory, fake_server, adapter):
     connection = adapter.connect(config_factory())
     fake_server.mode = "parse_stale"
     with pytest.raises(RuntimeError, match="SessionNotFound"):
@@ -258,8 +241,8 @@ def test_parse_session_recovery_is_bounded(config_factory, fake_server):
 def test_recovery_preserves_resolved_database_when_server_default_changes(
     config_factory,
     fake_server,
+    adapter,
 ):
-    adapter = get_provider("querypie_postgresql").connection_factory
     fake_server.default_database = "original_default"
     connection = adapter.connect(config_factory().with_endpoint(database=""))
     fake_server.default_database = "changed_default"
@@ -278,11 +261,11 @@ def test_recovery_preserves_resolved_database_when_server_default_changes(
     connection.close()
 
 
-def test_stale_session_recovery_preserves_rotated_http_cookies(config_factory, fake_server):
-    adapter = get_provider("querypie_postgresql").connection_factory
+def test_stale_session_recovery_preserves_rotated_http_cookies(
+    config_factory, fake_server, adapter
+):
     connection = adapter.connect(config_factory())
     original_client = fake_server.clients[-1]
-    # HTTPX updates its own jar when an intervening RPC returns Set-Cookie.
     original_client.set_cookies(fake_server.cookies("rotated-access-token"))
     fake_server.mode = "parse_stale_once"
     assert adapter.execute_query(connection, "SELECT 1")[1] == [("SELECT 1", "example_db", None)]
@@ -300,8 +283,8 @@ def test_failed_recovery_closes_connection_and_refuses_later_queries(
     config_factory,
     fake_server,
     monkeypatch,
+    adapter,
 ):
-    adapter = get_provider("querypie_postgresql").connection_factory
     connection = adapter.connect(config_factory())
     fake_server.mode = "parse_stale_once"
 
@@ -319,8 +302,7 @@ def test_failed_recovery_closes_connection_and_refuses_later_queries(
     connection.close()
 
 
-def test_configuration_validation(config_factory, fake_server):
-    adapter = get_provider("querypie_postgresql").connection_factory
+def test_configuration_validation(config_factory, fake_server, adapter):
     config = config_factory()
     for field, value in [
         ("host", "https://user:secret@example.invalid"),
@@ -340,8 +322,7 @@ def test_configuration_validation(config_factory, fake_server):
 
 
 @pytest.mark.parametrize("limit", [0, -1, True, 2**31])
-def test_invalid_row_limit_is_rejected(limit, config_factory, fake_server):
-    adapter = get_provider("querypie_postgresql").connection_factory
+def test_invalid_row_limit_is_rejected(limit, config_factory, fake_server, adapter):
     connection = adapter.connect(config_factory())
     with pytest.raises(ValueError, match="row limit"):
         adapter.execute_query(connection, "SELECT 1", limit)

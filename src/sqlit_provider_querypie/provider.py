@@ -14,7 +14,7 @@ MYSQL_SCHEMA = ConnectionSchema(
     requires_auth=False,  # WebView login replaces sqlit's native database password prompt.
     fields=(
         SchemaField("server", "QueryPie Host", required=True, placeholder="querypie.example.com"),
-        SchemaField("querypie_connection", "QueryPie Connection", required=True),
+        SchemaField("querypie_connection", "QueryPie Connection (name or uuid:...)", required=True),
         SchemaField("database", "Database", placeholder="(empty = connection default)"),
         SchemaField("querypie_timeout", "Request Timeout (seconds)", default="120", advanced=True),
     ),

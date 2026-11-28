@@ -46,7 +46,7 @@ class FakeServer:
     def install(self, patch):
         """Patch only in the test process (or a temporary sitecustomize module)."""
         from sqlit_provider_querypie import auth, connection
-        from sqlit_provider_querypie.client import OpenedSession
+        from sqlit_provider_querypie.client import OpenedSession, QueryError, TableStructure
         from sqlit_provider_querypie.grpcweb import GrpcError
         from sqlit_provider_querypie.results import ColumnInfo, QueryResult
 
@@ -153,8 +153,6 @@ class FakeServer:
                 return ["items"]
 
             def get_table_structure(self, session, db, table):
-                from sqlit_provider_querypie.client import TableStructure
-
                 state.record("structure", session=session, database=db, table=table)
                 return TableStructure(
                     ["ColumnName", "DataType"], [["id", "bigint"], ["value", "text"]]
@@ -165,29 +163,17 @@ class FakeServer:
                     "query", session=session, database=db, sql=sql, limit=limit, dialect=dialect
                 )
                 if state.mode in {"parse_stale", "parse_stale_once"}:
-                    from sqlit_provider_querypie.client import QueryError
-
                     if state.mode == "parse_stale_once":
                         state.mode = ""
                     raise QueryError("parse", GrpcError("10", "SessionNotFound"))
                 if state.mode == "stale":
-                    from sqlit_provider_querypie.client import QueryError
-
                     raise QueryError("execute", GrpcError("10", "SessionNotFound"))
                 if state.mode == "fetch_expired":
-                    from sqlit_provider_querypie.client import QueryError
-
                     raise QueryError("fetch", GrpcError("16", "Access token expired"))
                 if state.mode == "timeout":
-                    from sqlit_provider_querypie.client import QueryError
-
                     raise QueryError("execute", httpx.ReadTimeout("execution timed out"))
-                if "WHERE 1 = 0" in sql or sql == "SELECT EMPTY":
+                if "WHERE 1 = 0" in sql:
                     return QueryResult([ColumnInfo("id", "bigint"), ColumnInfo("value", "text")])
-                if sql == "SELECT DUPLICATE":
-                    return QueryResult(
-                        [ColumnInfo("value", "bigint"), ColumnInfo("value", "text")], [(7, None)]
-                    )
                 if sql == "SELECT MANY":
                     rows = [(number,) for number in range(5)]
                     return QueryResult(

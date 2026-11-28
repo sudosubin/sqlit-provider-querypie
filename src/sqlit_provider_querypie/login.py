@@ -111,9 +111,10 @@ def _run_helper() -> None:
 
 def _from_native(cookies, origin: str) -> httpx.Cookies:
     jar = httpx.Cookies()
+    host = urlsplit(origin).hostname
     for group in cookies:
         for morsel in group.values():
-            domain = morsel["domain"] or urlsplit(origin).hostname
+            domain = morsel["domain"] or host
             expires = None
             if morsel["max-age"]:
                 expires = int(time.time()) + int(morsel["max-age"])
@@ -135,9 +136,7 @@ def _from_native(cookies, origin: str) -> httpx.Cookies:
                     port=None,
                     port_specified=False,
                     domain=domain,
-                    domain_specified=(
-                        domain.startswith(".") or domain != urlsplit(origin).hostname
-                    ),
+                    domain_specified=(domain.startswith(".") or domain != host),
                     domain_initial_dot=domain.startswith("."),
                     path=morsel["path"] or "/",
                     path_specified=bool(morsel["path"]),
@@ -243,7 +242,7 @@ def _isolate_cocoa_store() -> None:
 
 
 def _configure_native_window(window) -> None:
-    """Match querypie-cli's taskbar and minimize settings before first display."""
+    """Minimize settings before first display."""
     gui = window.gui
     backend = gui.__name__.rsplit(".", 1)[-1]
     native = window.native
@@ -301,6 +300,7 @@ def _run_window(origin: str, validate=None) -> httpx.Cookies:
     )
     window.events.before_show += lambda: _configure_native_window(window)
     window.events.closed += stopped.set
+    target = urlsplit(origin)
 
     def poll():
         while not stopped.is_set():
@@ -310,7 +310,6 @@ def _run_window(origin: str, validate=None) -> httpx.Cookies:
             try:
                 try:
                     current = urlsplit(window.get_current_url() or "")
-                    target = urlsplit(origin)
                     if (current.scheme, current.hostname, current.port or 443) != (
                         target.scheme,
                         target.hostname,

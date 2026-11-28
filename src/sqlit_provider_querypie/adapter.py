@@ -74,10 +74,6 @@ class QueryPieAdapter:
         if not isinstance(name, str) or not name.strip():
             raise ValueError("QueryPie Connection is required.")
 
-    def normalize_config(self, config):
-        self.validate_config(config)
-        return config
-
     def apply_database_override(self, config, database):
         return config.with_endpoint(database=database)
 
@@ -104,11 +100,12 @@ class QueryPieAdapter:
 
     def get_tables(self, connection, database=None):
         selected = connection.config.get_option("querypie_schema")
-        schemas = (
-            [selected]
-            if selected
-            else (connection.get_schemas(database) if self.engine == "postgresql" else [""])
-        )
+        if selected:
+            schemas = [selected]
+        elif self.engine == "postgresql":
+            schemas = connection.get_schemas(database)
+        else:
+            schemas = [""]
         return [
             (schema, table)
             for schema in schemas
@@ -119,7 +116,6 @@ class QueryPieAdapter:
         return []
 
     def get_columns(self, connection, table, database=None, schema=None):
-        # The structure RPC accepts a table name but has no separate schema field.
         target = f"{schema}.{table}" if schema else table
         result = connection.get_table_structure(target, database)
         headers = [header.casefold().replace("_", "") for header in result.headers]

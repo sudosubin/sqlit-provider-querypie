@@ -71,7 +71,6 @@ class QueryPieConnection:
             self.client = self._new_client()
             self._open()
         except BaseException:
-            # Never leave an old session bound to a new window after partial recovery.
             self.close()
             raise
 

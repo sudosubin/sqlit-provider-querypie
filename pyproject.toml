@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sqlit-provider-querypie"
-version = "0.1.0"
+version = "0.1.1"
 description = "QueryPie provider for sqlit with automatic WebView authentication"
 readme = "README.md"
 requires-python = ">=3.10"

@@ -204,7 +204,7 @@ def _read_cookies(window, origin: str) -> httpx.Cookies:
 
 
 def _isolate_cocoa_store() -> None:
-    """pywebview 6.1 clears the shared WK store even in private mode; isolate it first."""
+    """pywebview 6.x clears the shared WK store even in private mode; isolate it first."""
     import objc
     from webview.platforms import cocoa
 

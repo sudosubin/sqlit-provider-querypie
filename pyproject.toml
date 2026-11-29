@@ -28,7 +28,7 @@ dependencies = [
   "sqlparse>=0.5",
   "keyring>=24",
   "filelock>=3.13",
-  "pywebview>=6.1,<6.2",
+  "pywebview>=6.1,<7",
 ]
 
 [project.optional-dependencies]

@@ -46,3 +46,10 @@ Use `querypie_mysql` for MySQL. A login window opens on the first connect.
 
 There is no username or password. Login cookies are stored in the system keyring
 as `querypie:https://<host>`.
+
+## Development
+
+```sh
+pip install -e ".[host,test]"
+pytest
+```

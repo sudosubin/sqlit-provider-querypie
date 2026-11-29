@@ -1,10 +1,9 @@
 from __future__ import annotations
 
 import os
-import subprocess
 import sys
+import sysconfig
 import tempfile
-from importlib.metadata import distribution
 from pathlib import Path
 
 import pytest
@@ -82,56 +81,12 @@ def services(tmp_path):
 
 
 @pytest.fixture(scope="session")
-def installed_cli(tmp_path_factory):
-    root = tmp_path_factory.mktemp("wheel-install")
-    project = Path(__file__).resolve().parents[1]
-    subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "build",
-            "--wheel",
-            "--no-isolation",
-            str(project),
-            "--outdir",
-            str(root / "dist"),
-        ],
-        check=True,
-        capture_output=True,
-    )
-    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(root / "env")], check=True)
-    bin_dir = root / "env" / "bin"
-    python = bin_dir / "python"
-    site = (
-        root
-        / "env"
-        / "lib"
-        / f"python{sys.version_info.major}.{sys.version_info.minor}"
-        / "site-packages"
-    )
-    site.mkdir(parents=True, exist_ok=True)
-    # Reuse installed host/test dependencies offline; the plugin itself comes from its wheel.
-    paths = [str(distribution("sqlit-tui").locate_file(""))]
-    paths += [path for path in sys.path if path.endswith("site-packages") and path not in paths]
-    (site / "00_test_dependencies.pth").write_text("\n".join(paths) + "\n")
-    wheel = next((root / "dist").glob("*.whl"))
-    subprocess.run(
-        [sys.executable, "-m", "pip", "--python", str(python), "install", "--no-deps", str(wheel)],
-        check=True,
-        capture_output=True,
-    )
-    # Generate the stock host's console entry point, without a plugin bootstrap call.
-    entry = next(e for e in distribution("sqlit-tui").entry_points if e.name == "sqlit")
-    module, function = entry.value.split(":")
-    script = bin_dir / "sqlit"
-    script.write_text(
-        f"#!{python}\nfrom {module} import {function}\nraise SystemExit({function}())\n"
-    )
-    script.chmod(0o755)
+def installed_cli():
+    """The environment under test: the package must be installed in it (editable or wheel)."""
     env = dict(os.environ)
     env.pop("PYTHONPATH", None)
     return {
-        "python": python,
-        "sqlit": script,
+        "python": Path(sys.executable),
+        "sqlit": Path(sysconfig.get_path("scripts")) / "sqlit",
         "env": env,
     }

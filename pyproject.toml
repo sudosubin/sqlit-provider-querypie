@@ -22,7 +22,7 @@ dependencies = [
 
 [project.optional-dependencies]
 host = ["sqlit-tui>=1.6.4,<1.8"]
-test = ["build", "hatchling>=1.26", "pip", "pytest>=7", "pytest-asyncio>=0.23", "ruff"]
+test = ["pytest>=7", "pytest-asyncio>=0.23", "ruff"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/sqlit_provider_querypie"]
